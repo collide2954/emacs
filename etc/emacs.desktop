@@ -9,4 +9,3 @@ Type=Application
 Terminal=false
 Categories=Development;TextEditor;
 StartupNotify=true
-StartupWMClass=Emacs
