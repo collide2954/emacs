@@ -8084,7 +8084,18 @@ other code that sets this variable.
 See `other-frame-prefix' for an example of use.")
 (put 'display-buffer-overriding-action 'risky-local-variable t)
 
-(defcustom display-buffer-alist nil
+(defcustom display-buffer-alist
+  '(((or (category . warning)
+         (derived-mode . help-mode)
+         (derived-mode . apropos-mode)
+         (derived-mode . compilation-mode)
+         (derived-mode . occur-mode)
+         (derived-mode . xref--xref-buffer-mode)
+         "\\`\\*\\(?:Shell Command Output\\|Async Shell Command\\|Compile-Log\\)\\*")
+     (display-buffer-reuse-window display-buffer-in-side-window)
+     (side . bottom)
+     (slot . 0)
+     (window-height . 0.33)))
   "Alist of user-defined conditional actions for `display-buffer'.
 Its value takes effect before processing the ACTION argument of
 `display-buffer' and before `display-buffer-base-action' and

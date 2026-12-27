@@ -67,6 +67,25 @@
                     "File a exists; overwrite? "))
     (should (yes-or-no-careful-p prompt))))
 
+(ert-deftest personal-defaults-bottom-window ()
+  "Help, search results and command output share one window at the bottom."
+  (save-window-excursion
+    (delete-other-windows)
+    (let ((main (selected-window))
+          windows)
+      (with-temp-buffer
+        (insert "one\ntwo\n")
+        (occur "one"))
+      (push (get-buffer-window "*Occur*") windows)
+      (describe-variable 'fill-column)
+      (push (get-buffer-window (help-buffer)) windows)
+      (shell-command "echo one; echo two")
+      (push (get-buffer-window "*Shell Command Output*") windows)
+      (should (window-live-p (car windows)))
+      (should (eq (window-parameter (car windows) 'window-side) 'bottom))
+      (should (= (length (window-list)) 2))
+      (should (window-live-p main)))))
+
 (provide 'test-personal-defaults)
 
 ;;; test-personal-defaults.el ends here

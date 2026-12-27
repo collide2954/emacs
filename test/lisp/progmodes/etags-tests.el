@@ -41,6 +41,9 @@
   "Test finding tags with local and global tags tables."
   (let ((buf-with-global-tags (get-buffer-create "*buf-global*"))
         (buf-with-local-tags (get-buffer-create "*buf-local*"))
+        ;; No window shows these buffers, so a side window that closes
+        ;; would make another buffer current.
+        (display-buffer-alist nil)
         xref-buf)
     (set-buffer buf-with-global-tags)
     (setq default-directory (expand-file-name "."))
