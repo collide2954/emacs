@@ -1599,6 +1599,10 @@ please check its value")
      (setq initial-window-system nil)
      (kill-emacs)))
 
+  ;; Before the init file, so that the init file can turn it off.
+  (unless noninteractive
+    (pixel-scroll-precision-mode))
+
   (run-hooks 'before-init-hook)
 
   ;; Under X, create the X frame and delete the terminal frame.

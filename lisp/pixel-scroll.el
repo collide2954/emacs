@@ -145,7 +145,9 @@ is always with pixel resolution.")
   "<right-fringe> <wheel-up>"          #'pixel-scroll-precision
   "<right-fringe> <touch-end>"         #'pixel-scroll-start-momentum
   "<next>"                             #'pixel-scroll-interpolate-down
-  "<prior>"                            #'pixel-scroll-interpolate-up)
+  "<prior>"                            #'pixel-scroll-interpolate-up
+  "<remap> <scroll-up-command>"        #'pixel-scroll-interpolate-down
+  "<remap> <scroll-down-command>"      #'pixel-scroll-interpolate-up)
 
 (defgroup pixel-scroll-precision nil
   "Precise pixel scrolling."
@@ -185,7 +187,7 @@ Nil means to not interpolate such scrolls."
                  number)
   :version "29.1")
 
-(defcustom pixel-scroll-precision-interpolation-total-time 0.1
+(defcustom pixel-scroll-precision-interpolation-total-time 0.12
   "The total time in seconds to spend interpolating a large scroll."
   :type 'number
   :version "29.1")
@@ -200,7 +202,7 @@ Nil means to not interpolate such scrolls."
   :type 'number
   :version "29.1")
 
-(defcustom pixel-scroll-precision-interpolate-page nil
+(defcustom pixel-scroll-precision-interpolate-page t
   "Whether or not to interpolate scrolling via the Page Down and Page Up keys.
 This is only effective when `pixel-scroll-precision-mode' is enabled."
   :type 'boolean
@@ -819,38 +821,53 @@ It is a vector of the form [ VELOCITY TIME SIGN ]."
           (end-of-buffer
            (message (error-message-string '(end-of-buffer)))))))))
 
+(defun pixel-scroll--smooth-page-p (lines)
+  "Return non-nil if a page scroll by LINES should be interpolated.
+An animation needs a graphical frame, and only slows down a keyboard
+macro.  With a prefix argument, LINES is non-nil."
+  (and pixel-scroll-precision-interpolate-page
+       (not lines)
+       (not executing-kbd-macro)
+       (display-graphic-p)))
+
+(defun pixel-scroll--page-height ()
+  "Return the pixels of one page, less `next-screen-context-lines'."
+  (max (default-line-height)
+       (- (window-text-height nil t)
+          (* next-screen-context-lines (default-line-height)))))
+
 ;;;###autoload
-(defun pixel-scroll-interpolate-down ()
-  "Interpolate a scroll downwards by one page."
-  (interactive)
-  (if pixel-scroll-precision-interpolate-page
-      (pixel-scroll-precision-interpolate (- (window-text-height nil t))
-                                          ;; Don't use an
-                                          ;; interpolation factor,
-                                          ;; since we want exactly 1
-                                          ;; page to be scrolled.
+(defun pixel-scroll-interpolate-down (&optional lines)
+  "Interpolate a scroll downwards by one page.
+With a prefix argument, scroll by LINES without interpolation."
+  (interactive "^P")
+  (if (pixel-scroll--smooth-page-p lines)
+      ;; Without an interpolation factor, since we want exactly 1 page to
+      ;; be scrolled.
+      (pixel-scroll-precision-interpolate (- (pixel-scroll--page-height))
                                           nil 1)
     (cond
      ((eobp)
-      (scroll-up))  ; signal error
+      (scroll-up lines))  ; signal error
      (t
       (condition-case nil
-	  (scroll-up)
+	  (scroll-up lines)
         (end-of-buffer (goto-char (point-max))))))))
 
 ;;;###autoload
-(defun pixel-scroll-interpolate-up ()
-  "Interpolate a scroll upwards by one page."
-  (interactive)
-  (if pixel-scroll-precision-interpolate-page
-      (pixel-scroll-precision-interpolate (window-text-height nil t)
+(defun pixel-scroll-interpolate-up (&optional lines)
+  "Interpolate a scroll upwards by one page.
+With a prefix argument, scroll by LINES without interpolation."
+  (interactive "^P")
+  (if (pixel-scroll--smooth-page-p lines)
+      (pixel-scroll-precision-interpolate (pixel-scroll--page-height)
                                           nil 1)
     (cond
      ((bobp)
-      (scroll-down))  ; signal error
+      (scroll-down lines))  ; signal error
      (t
       (condition-case nil
-	  (scroll-down)
+	  (scroll-down lines)
         (beginning-of-buffer (goto-char (point-min))))))))
 
 ;;;###autoload

@@ -18,6 +18,7 @@
 ;;; Code:
 
 (require 'ert)
+(require 'pixel-scroll)
 (require 'cl-lib)
 
 (ert-deftest personal-defaults-control-z ()
@@ -115,6 +116,18 @@
     (with-temp-buffer
       (one-line-echo--fit-prompt)
       (should (equal max-mini-window-height one-line-echo-prompt-height)))))
+
+(ert-deftest personal-defaults-smooth-page ()
+  "The page keys glide on a graphical frame and nowhere else."
+  (should pixel-scroll-precision-interpolate-page)
+  (should (= pixel-scroll-precision-interpolation-total-time 0.12))
+  (cl-letf (((symbol-function 'display-graphic-p) (lambda (&rest _) t)))
+    (let ((executing-kbd-macro nil))
+      (should (pixel-scroll--smooth-page-p nil))
+      (should-not (pixel-scroll--smooth-page-p 3)))
+    (let ((executing-kbd-macro t))
+      (should-not (pixel-scroll--smooth-page-p nil))))
+  (should-not (pixel-scroll--smooth-page-p nil)))
 
 (provide 'test-personal-defaults)
 
