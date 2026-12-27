@@ -791,6 +791,33 @@ FD_SETSIZE file descriptors (Bug#24325)."
             ;; We should have managed to start at least one process.
             (should processes)))))))
 
+(ert-deftest process-tests/fd-setsize-no-crash/process-send-eof ()
+  "Check that `process-send-eof' signals an error when the null device
+gets a file descriptor beyond FD_SETSIZE."
+  (skip-when (memq system-type '(android windows-nt)))
+  (skip-unless (executable-find "prlimit"))
+  (with-timeout (60 (ert-fail "Test timed out"))
+    (process-tests--with-processes processes
+      (let* ((server (make-network-process :name "eof server" :server 20
+                                           :host 'local :service t
+                                           :family 'ipv4 :noquery t))
+             (clients
+              (cl-loop repeat 12
+                       collect (make-network-process
+                                :name "eof client" :host 'local
+                                :service (process-contact server :service)
+                                :family 'ipv4 :noquery t)))
+             (failed 0))
+        (push server processes)
+        (dolist (client clients) (push client processes))
+        (process-tests--fd-setsize-test
+          (dolist (client clients)
+            (unless (process-tests--ignore-EMFILE
+                      (process-send-eof client)
+                      t)
+              (setq failed (1+ failed)))))
+        (should (< 0 failed))))))
+
 (ert-deftest process-tests/fd-setsize-no-crash/make-serial-process ()
   "Check that Emacs doesn't crash when trying to use more than
 FD_SETSIZE file descriptors (Bug#24325)."

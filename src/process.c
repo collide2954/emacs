@@ -4832,7 +4832,9 @@ deactivate_process (Lisp_Object proc)
 
   for (i = 0; i < PROCESS_OPEN_FDS; i++)
     {
-      if (p->open_fd[i] >= 0)
+      /* A descriptor beyond the table can be here when its process
+	 could not be created for that reason.  */
+      if (0 <= p->open_fd[i] && p->open_fd[i] < FD_SETSIZE)
 	{
 	  fd_callback_info[p->open_fd[i]].thread = NULL;
 	  fd_callback_info[p->open_fd[i]].waiting_thread = NULL;
@@ -7489,6 +7491,11 @@ process has been transmitted to the serial port.  */)
       new_outfd = emacs_open (NULL_DEVICE, O_WRONLY, 0);
       if (new_outfd < 0)
 	report_file_error ("Opening null device", Qnil);
+      if (FD_SETSIZE <= new_outfd)
+	{
+	  emacs_close (new_outfd);
+	  report_file_errno ("Opening null device", Qnil, EMFILE);
+	}
       p->open_fd[WRITE_TO_SUBPROCESS] = new_outfd;
       p->outfd = new_outfd;
 
