@@ -38,6 +38,19 @@
   (should (eq (get 'escape 'ascii-character) ?\C-g))
   (should (eq (key-binding "\ex") 'execute-extended-command)))
 
+(ert-deftest personal-defaults-replace-selection ()
+  "Typed text replaces the active region."
+  (should delete-selection-mode)
+  (should (memq 'delete-selection-pre-hook (default-value 'pre-command-hook)))
+  (with-temp-buffer
+    (switch-to-buffer (current-buffer))
+    (insert "one two")
+    (goto-char (point-min))
+    (let ((transient-mark-mode t))
+      (push-mark (+ (point) 3) t t)
+      (execute-kbd-macro "x"))
+    (should (equal (buffer-string) "x two"))))
+
 (provide 'test-personal-defaults)
 
 ;;; test-personal-defaults.el ends here

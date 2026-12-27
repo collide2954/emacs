@@ -91,10 +91,8 @@ and shift-selection."
                  (const :tag "Replace region from mouse, shift-selection, and \"C-u C-x C-x\"" t)
                  (const :tag "Replace region from mouse and shift-selection" selection)))
 
-;;;###autoload
 (defalias 'pending-delete-mode 'delete-selection-mode)
 
-;;;###autoload
 (define-minor-mode delete-selection-mode
   "Toggle Delete Selection mode.
 
@@ -105,11 +103,12 @@ point regardless of any selection.
 See `delete-selection-helper' and `delete-selection-pre-hook' for
 information on adapting behavior of commands in Delete Selection mode."
   :global t :group 'editing-basics
+  :initialize #'custom-initialize-after-file-load
+  :init-value t
   (if (not delete-selection-mode)
       (remove-hook 'pre-command-hook 'delete-selection-pre-hook)
     (add-hook 'pre-command-hook 'delete-selection-pre-hook)))
 
-;;;###autoload
 (define-minor-mode delete-selection-local-mode
   "Toggle `delete-selection-mode' only in this buffer.
 

@@ -378,6 +378,7 @@
 (load "vc/ediff-hook")
 (load "uniquify")
 (load "electric")
+(load "delsel")
 (load "paren")
 
 (load "emacs-lisp/shorthands")
