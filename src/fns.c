@@ -3618,7 +3618,8 @@ has been confirmed.
 
 If the `use-short-answers' variable is non-nil, instead of asking for
 \"yes\" or \"no\", this function will ask for \"y\" or \"n\" (and
-ignore the value of `yes-or-no-prompt').
+ignore the value of `yes-or-no-prompt'), unless PROMPT matches
+`yes-or-no-careful-regexp'.
 
 If dialog boxes are supported, this function will use a dialog box
 if `use-dialog-box' is non-nil and the last input event was produced
@@ -3645,7 +3646,7 @@ by a mouse, or by some window-system gesture, or via a menu.  */)
       return obj;
     }
 
-  if (use_short_answers)
+  if (use_short_answers && NILP (calln (Qyes_or_no_careful_p, prompt)))
     return calln (Qy_or_n_p, prompt);
 
   ptrdiff_t promptlen = SCHARS (prompt);
@@ -6862,7 +6863,8 @@ is intended to be used when users are expected not to respond too
 quickly, but to take their time and perhaps think about the answer.
 The same variable also affects the function `read-answer'.  See also
 `yes-or-no-prompt'.  */);
-  use_short_answers = false;
+  use_short_answers = true;
+  DEFSYM (Qyes_or_no_careful_p, "yes-or-no-careful-p");
 
   DEFVAR_LISP ("yes-or-no-prompt", Vyes_or_no_prompt,
     doc: /* String to append when `yes-or-no-p' asks a question.

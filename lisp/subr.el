@@ -4145,6 +4145,23 @@ confusing to some users.")
                from--tty-menu-p)            ; invoked via TTY menu
            use-dialog-box)))
 
+(defvar yes-or-no-careful-regexp
+  (concat "\\<\\(?:"
+          "delet\\|discard\\|eras\\|remov\\|los\\(?:e\\|t\\|ing\\)\\|"
+          "overwrit\\|replac\\|clobber\\|revert\\|reread\\|reset\\|"
+          "rewrit\\|kill\\|exit\\|quit\\|steal\\|abandon\\|"
+          "changed since\\|unsaved\\|uncommitted"
+          "\\)")
+  "Regexp matching questions that need the answer \"yes\" or \"no\" in full.
+These are the questions about deleting something or losing changes.
+See `use-short-answers'.")
+
+(defun yes-or-no-careful-p (prompt)
+  "Return non-nil if PROMPT asks about deleting something or losing changes."
+  (let ((case-fold-search t))
+    (with-syntax-table (standard-syntax-table)
+      (string-match-p yes-or-no-careful-regexp prompt))))
+
 (defun y-or-n-p (prompt)
   "Ask user a \"y or n\" question.
 Return t if answer is \"y\" and nil if it is \"n\".

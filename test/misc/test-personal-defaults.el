@@ -51,6 +51,22 @@
       (execute-kbd-macro "x"))
     (should (equal (buffer-string) "x two"))))
 
+(ert-deftest personal-defaults-short-answers ()
+  "Only a question about losing something needs a full answer."
+  (should use-short-answers)
+  (dolist (prompt '("Create destination dir `a'? "
+                    "File a is write-protected; try to save anyway? "))
+    (cl-letf (((symbol-function 'y-or-n-p) (lambda (_) 'short)))
+      (should (eq (yes-or-no-p prompt) 'short))))
+  (dolist (prompt '("Discard edits and reread from a? "
+                    "Modified buffers exist; exit anyway? "
+                    "Buffer a modified; kill anyway? "
+                    "a has changed since visited or saved.  Save anyway? "
+                    "Recursively delete a? "
+                    "Permanently delete 1f from the revision history?"
+                    "File a exists; overwrite? "))
+    (should (yes-or-no-careful-p prompt))))
+
 (provide 'test-personal-defaults)
 
 ;;; test-personal-defaults.el ends here
