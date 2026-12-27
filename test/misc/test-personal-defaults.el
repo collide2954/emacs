@@ -28,6 +28,16 @@
     (should (eq (key-binding "\C-z") 'suspend-frame)))
   (should (eq (key-binding "\C-x\C-z") 'suspend-frame)))
 
+(ert-deftest personal-defaults-escape ()
+  "The escape key is the same as C-g, and the character ESC is Meta."
+  (should (eq (condition-case nil
+                  (progn (execute-kbd-macro [escape]) 'finished)
+                (quit 'quit))
+              'quit))
+  (should (equal (lookup-key local-function-key-map [escape]) [?\C-g]))
+  (should (eq (get 'escape 'ascii-character) ?\C-g))
+  (should (eq (key-binding "\ex") 'execute-extended-command)))
+
 (provide 'test-personal-defaults)
 
 ;;; test-personal-defaults.el ends here

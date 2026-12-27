@@ -10876,7 +10876,8 @@ PREFIX is the string that represents this modifier in an event type symbol."
    (linefeed ?\n)
    (clear ?\C-l)
    (return ?\C-m)
-   (escape ?\e)
+   ;; A terminal sends the character ESC, which stays the Meta prefix.
+   (escape ?\C-g)
    ))
 
 ;;;;

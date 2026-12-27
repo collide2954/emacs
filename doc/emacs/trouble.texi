@@ -112,6 +112,10 @@ recursive edit.
 
 @findex keyboard-escape-quit
 @kindex ESC ESC ESC
+  On graphical displays, the @key{ESC} key does the same as @kbd{C-g},
+except that it cannot interrupt a command that is running.  What follows
+applies to text terminals.
+
   The sequence @kbd{@key{ESC} @key{ESC} @key{ESC}}
 (@code{keyboard-escape-quit}) can either quit or abort.  (We defined
 it this way because @key{ESC} means ``get out'' in many PC programs.)
