@@ -129,6 +129,21 @@
       (should-not (pixel-scroll--smooth-page-p nil))))
   (should-not (pixel-scroll--smooth-page-p nil)))
 
+(ert-deftest personal-defaults-gnome-style ()
+  "The text area follows the font and the style of GNOME."
+  (skip-unless (featurep 'pgtk))
+  (should font-use-system-font)
+  (should (memq 'gnome-colors-set toolkit-theme-set-functions))
+  (let ((custom-enabled-themes nil))
+    (unwind-protect
+        (dolist (style '(dark light))
+          (gnome-colors-set style)
+          (should (custom-theme-enabled-p 'gnome))
+          (should (string-search
+                   (plist-get (alist-get style gnome-colors) :background)
+                   (prin1-to-string (get 'default 'theme-face)))))
+      (disable-theme 'gnome))))
+
 (provide 'test-personal-defaults)
 
 ;;; test-personal-defaults.el ends here

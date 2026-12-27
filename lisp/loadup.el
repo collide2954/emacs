@@ -359,6 +359,7 @@
       (load "pgtk-dnd")
       (load "touch-screen")
       (load "term/common-win")
+      (load "gnome-colors")
       (load "term/pgtk-win")))
 (if (fboundp 'x-create-frame)
     ;; Do it after loading term/foo-win.el since the value of the

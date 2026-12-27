@@ -53,6 +53,9 @@
   (if (memq 'pgtk (mapcar 'window-system (frame-list)))
       (error "Cannot suspend Emacs while a PGTK GUI frame exists")))
 
+;; Use the monospace font of GNOME, and follow a change of it.
+(setq font-use-system-font t)
+
 (defvar pgtk-initialized nil
   "Non-nil if pure-GTK windowing has been initialized.")
 
