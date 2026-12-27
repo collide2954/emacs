@@ -1,0 +1,83 @@
+# build.sh sets emacs_version and patch_count.
+# The binary keeps its symbols, so that a debugger can read a crash.
+%global debug_package %{nil}
+%global __os_install_post %{nil}
+# Link-time optimization starts a job for each processor, which needs too much memory.
+%global _lto_cflags %{nil}
+%global native_lisp %{_libdir}/emacs/%{version}/native-lisp
+
+Name:           emacs
+Epoch:          1
+Version:        %{emacs_version}
+Release:        %{patch_count}.patched%{?dist}
+Summary:        GNU Emacs with personal patches, for Wayland
+License:        GPL-3.0-or-later AND GFDL-1.3-no-invariants-or-later AND BSD-3-Clause AND CC0-1.0
+URL:            https://github.com/collide2954/emacs
+Source0:        emacs-%{version}.tar
+
+Requires:       emacs-filesystem
+Requires:       google-noto-sans-mono-vf-fonts
+Requires:       libgccjit
+Requires:       libpixbufloader-xpm.so()(64bit)
+Provides:       emacs(bin) = %{epoch}:%{version}-%{release}
+# The packages of Fedora install the same files.
+Conflicts:      emacs-common
+Conflicts:      emacs-devel
+Conflicts:      emacsclient
+
+%description
+GNU Emacs built from a release tag and a series of personal patches. It uses GTK 3 on Wayland, and
+its Lisp files are compiled to native code.
+
+%prep
+%autosetup
+
+%build
+./autogen.sh autoconf
+%configure \
+    --disable-gc-mark-trace \
+    --with-cairo \
+    --with-dbus \
+    --with-gif \
+    --with-gpm=no \
+    --with-harfbuzz \
+    --with-jpeg \
+    --with-modules \
+    --with-native-compilation=aot \
+    --with-pgtk \
+    --with-png \
+    --with-rsvg \
+    --with-sqlite3 \
+    --with-systemduserunitdir=%{_userunitdir} \
+    --with-tiff \
+    --with-tree-sitter \
+    --with-webp \
+    --with-xpm
+%make_build
+
+%install
+%make_install
+rm -f %{buildroot}%{_infodir}/dir
+# Without the execute bit, RPM does not list each native Lisp file as a library. Emacs ignores a
+# native file that is older than its byte code.
+find %{buildroot}%{native_lisp} -name '*.eln' -exec chmod 644 {} + -exec touch {} +
+
+%check
+desktop-file-validate %{buildroot}%{_datadir}/applications/*.desktop
+appstream-util validate-relax --nonet %{buildroot}%{_metainfodir}/emacs.metainfo.xml
+
+%files
+%license COPYING
+%{_bindir}/*
+%{_datadir}/applications/*.desktop
+%{_datadir}/emacs/%{version}
+%{_datadir}/emacs/site-lisp/subdirs.el
+%{_datadir}/glib-2.0/schemas/org.gnu.emacs.defaults.gschema.xml
+%{_datadir}/icons/hicolor/*/*/*
+%{_includedir}/emacs-module.h
+%{_infodir}/*
+%{_libdir}/emacs
+%{_libexecdir}/emacs
+%{_mandir}/man1/*
+%{_metainfodir}/emacs.metainfo.xml
+%{_userunitdir}/emacs.service
