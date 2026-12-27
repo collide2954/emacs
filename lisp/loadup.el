@@ -379,6 +379,7 @@
 (load "uniquify")
 (load "electric")
 (load "delsel")
+(load "one-line-echo")
 (load "paren")
 
 (load "emacs-lisp/shorthands")

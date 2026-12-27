@@ -86,6 +86,36 @@
       (should (= (length (window-list)) 2))
       (should (window-live-p main)))))
 
+(ert-deftest personal-defaults-one-line-echo ()
+  "A long message leaves one line in the echo area and opens a window."
+  (should (= max-mini-window-height 1))
+  (save-window-excursion
+    (delete-other-windows)
+    (should (equal (one-line-echo-set-message "short") "short"))
+    (should-not one-line-echo--pending)
+    (let ((long (concat "first\n" (make-string 500 ?x))))
+      (should (equal (one-line-echo-set-message long) "first…"))
+      (should (equal (cdr one-line-echo--pending) long))
+      (cl-letf (((symbol-function 'current-message) (lambda () "first…")))
+        (one-line-echo--show))
+      (should (get-buffer-window "*Long Message*"))
+      (one-line-echo--hide)
+      (should-not (get-buffer-window "*Long Message*")))
+    (should (< (string-width (one-line-echo-set-message (make-string 500 ?x)))
+               (window-width (minibuffer-window))))))
+
+(ert-deftest personal-defaults-long-prompt ()
+  "Only a prompt that does not fit in one line makes the minibuffer grow."
+  (cl-letf (((symbol-function 'minibuffer-prompt) (lambda () "File: ")))
+    (with-temp-buffer
+      (one-line-echo--fit-prompt)
+      (should-not (local-variable-p 'max-mini-window-height))))
+  (cl-letf (((symbol-function 'minibuffer-prompt)
+             (lambda () (make-string 500 ?x))))
+    (with-temp-buffer
+      (one-line-echo--fit-prompt)
+      (should (equal max-mini-window-height one-line-echo-prompt-height)))))
+
 (provide 'test-personal-defaults)
 
 ;;; test-personal-defaults.el ends here

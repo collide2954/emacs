@@ -948,7 +948,8 @@ via `set-message-function'."
 
 (setq set-message-function 'set-message-functions)
 
-(defcustom set-message-functions '(set-minibuffer-message)
+(defcustom set-message-functions
+  '(set-minibuffer-message one-line-echo-set-message)
   "List of functions to handle display of echo-area messages.
 Each function is called with one argument that is the text of a message.
 If a function returns nil, a previous message string is given to the
