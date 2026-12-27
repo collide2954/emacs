@@ -1212,6 +1212,13 @@ if `inhibit-field-text-motion' is non-nil."
 ;; suspend only the relevant terminal.
 (substitute-key-definition 'suspend-emacs 'suspend-frame global-map)
 
+;; On a graphical frame, C-z undoes, as in other programs.
+;; C-x C-z still minimizes the frame.
+(define-key global-map "\C-z"
+  `(menu-item "" undo
+              :filter ,(lambda (command)
+                         (if (display-graphic-p) command 'suspend-frame))))
+
 (define-key global-map "\C-m" 'newline)
 (define-key global-map "\C-o" 'open-line)
 (define-key esc-map "\C-o" 'split-line)

@@ -1,0 +1,33 @@
+;;; test-personal-defaults.el --- Tests for the defaults of this fork  -*- lexical-binding: t -*-
+
+;; Copyright (C) 2026 Brett Gilio
+
+;; This program is free software: you can redistribute it and/or modify
+;; it under the terms of the GNU General Public License as published by
+;; the Free Software Foundation, either version 3 of the License, or
+;; (at your option) any later version.
+
+;; This program is distributed in the hope that it will be useful,
+;; but WITHOUT ANY WARRANTY; without even the implied warranty of
+;; MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE.  See the
+;; GNU General Public License for more details.
+
+;; You should have received a copy of the GNU General Public License
+;; along with this program.  If not, see <https://www.gnu.org/licenses/>.
+
+;;; Code:
+
+(require 'ert)
+(require 'cl-lib)
+
+(ert-deftest personal-defaults-control-z ()
+  "C-z undoes on a graphical frame and suspends on a terminal."
+  (cl-letf (((symbol-function 'display-graphic-p) (lambda (&rest _) t)))
+    (should (eq (key-binding "\C-z") 'undo)))
+  (cl-letf (((symbol-function 'display-graphic-p) #'ignore))
+    (should (eq (key-binding "\C-z") 'suspend-frame)))
+  (should (eq (key-binding "\C-x\C-z") 'suspend-frame)))
+
+(provide 'test-personal-defaults)
+
+;;; test-personal-defaults.el ends here

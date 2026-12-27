@@ -554,8 +554,8 @@ most recently deleted frame.  With a numerical prefix argument between
 1 and 16, where 1 is the most recently deleted frame, undelete the
 corresponding deleted frame.
 
-@kindex C-z @r{(X windows)}
-@item C-z
+@kindex C-x C-z @r{(X windows)}
+@item C-x C-z
 Minimize (or iconify) the selected Emacs frame
 (@code{suspend-frame}).  @xref{Exiting}.
 
