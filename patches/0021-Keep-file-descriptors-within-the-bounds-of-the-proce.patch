@@ -1,0 +1,71 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Brett Gilio <194427610+collide2954@users.noreply.github.com>
+Date: Sun, 27 Dec 2026 15:31:52 -0600
+Subject: [PATCH] Keep file descriptors within the bounds of the process tables
+
+
+diff --git a/src/process.c b/src/process.c
+index 383e56d5..0ff8e098 100644
+--- a/src/process.c
++++ b/src/process.c
+@@ -4832,7 +4832,9 @@ deactivate_process (Lisp_Object proc)
+ 
+   for (i = 0; i < PROCESS_OPEN_FDS; i++)
+     {
+-      if (p->open_fd[i] >= 0)
++      /* A descriptor beyond the table can be here when its process
++	 could not be created for that reason.  */
++      if (0 <= p->open_fd[i] && p->open_fd[i] < FD_SETSIZE)
+ 	{
+ 	  fd_callback_info[p->open_fd[i]].thread = NULL;
+ 	  fd_callback_info[p->open_fd[i]].waiting_thread = NULL;
+@@ -7489,6 +7491,11 @@ process has been transmitted to the serial port.  */)
+       new_outfd = emacs_open (NULL_DEVICE, O_WRONLY, 0);
+       if (new_outfd < 0)
+ 	report_file_error ("Opening null device", Qnil);
++      if (FD_SETSIZE <= new_outfd)
++	{
++	  emacs_close (new_outfd);
++	  report_file_errno ("Opening null device", Qnil, EMFILE);
++	}
+       p->open_fd[WRITE_TO_SUBPROCESS] = new_outfd;
+       p->outfd = new_outfd;
+ 
+diff --git a/test/src/process-tests.el b/test/src/process-tests.el
+index 025fba97..746b6501 100644
+--- a/test/src/process-tests.el
++++ b/test/src/process-tests.el
+@@ -791,6 +791,33 @@ FD_SETSIZE file descriptors (Bug#24325)."
+             ;; We should have managed to start at least one process.
+             (should processes)))))))
+ 
++(ert-deftest process-tests/fd-setsize-no-crash/process-send-eof ()
++  "Check that `process-send-eof' signals an error when the null device
++gets a file descriptor beyond FD_SETSIZE."
++  (skip-when (memq system-type '(android windows-nt)))
++  (skip-unless (executable-find "prlimit"))
++  (with-timeout (60 (ert-fail "Test timed out"))
++    (process-tests--with-processes processes
++      (let* ((server (make-network-process :name "eof server" :server 20
++                                           :host 'local :service t
++                                           :family 'ipv4 :noquery t))
++             (clients
++              (cl-loop repeat 12
++                       collect (make-network-process
++                                :name "eof client" :host 'local
++                                :service (process-contact server :service)
++                                :family 'ipv4 :noquery t)))
++             (failed 0))
++        (push server processes)
++        (dolist (client clients) (push client processes))
++        (process-tests--fd-setsize-test
++          (dolist (client clients)
++            (unless (process-tests--ignore-EMFILE
++                      (process-send-eof client)
++                      t)
++              (setq failed (1+ failed)))))
++        (should (< 0 failed))))))
++
+ (ert-deftest process-tests/fd-setsize-no-crash/make-serial-process ()
+   "Check that Emacs doesn't crash when trying to use more than
+ FD_SETSIZE file descriptors (Bug#24325)."

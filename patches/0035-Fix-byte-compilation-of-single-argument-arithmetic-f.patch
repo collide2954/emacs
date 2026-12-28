@@ -1,0 +1,55 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Mingzhe Chen <hxppdv@gmail.com>
+Date: Wed, 18 Nov 2026 04:59:58 +0000
+Subject: [PATCH] Fix byte compilation of single-argument arithmetic for effect
+
+* lisp/emacs-lisp/bytecomp.el (byte-compile-variadic-numeric):
+Push the constant unconditionally.
+* test/lisp/emacs-lisp/bytecomp-tests.el (bytecomp-tests--test-cases):
+Add regression tests for single-argument arithmetic whose result is
+unused.
+
+(cherry picked from commit d3d4627e1e019a6163d09454f7ca6dae6488b3f9)
+
+diff --git a/lisp/emacs-lisp/bytecomp.el b/lisp/emacs-lisp/bytecomp.el
+index b1875dc2..626f85f0 100644
+--- a/lisp/emacs-lisp/bytecomp.el
++++ b/lisp/emacs-lisp/bytecomp.el
+@@ -4234,7 +4234,7 @@ This function is never called when `lexical-binding' is nil."
+      ;; One arg: compile (OP x) as (* x 1). This is identity for
+      ;; all numerical values including -0.0, infinities and NaNs.
+      (byte-compile-form (nth 1 form))
+-     (byte-compile-constant 1)
++     (byte-compile-push-constant 1)
+      (byte-compile-out (get '* 'byte-opcode) 0))
+     (3
+      (let ((arg1 (nth 1 form))
+diff --git a/test/lisp/emacs-lisp/bytecomp-tests.el b/test/lisp/emacs-lisp/bytecomp-tests.el
+index 0014a0ed..3f8938d2 100644
+--- a/test/lisp/emacs-lisp/bytecomp-tests.el
++++ b/test/lisp/emacs-lisp/bytecomp-tests.el
+@@ -825,6 +825,24 @@ inner loops respectively."
+ 
+     ;; Legacy single-arg `apply' call
+     (apply '(* 2 3))
++
++    ;; Single-argument arithmetic whose value is not used
++    (let ((x (bytecomp-test-identity 2))
++          (y (bytecomp-test-identity 4)))
++      (+ x)
++      y)
++    (let ((x (bytecomp-test-identity 2))
++          (y (bytecomp-test-identity 4)))
++      (* x)
++      y)
++    (let ((x (bytecomp-test-identity 2))
++          (y (bytecomp-test-identity 4)))
++      (max x)
++      y)
++    (let ((x (bytecomp-test-identity 2))
++          (y (bytecomp-test-identity 4)))
++      (min x)
++      y)
+     )
+   "List of expressions for cross-testing interpreted and compiled code.")
+ 

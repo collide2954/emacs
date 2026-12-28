@@ -1,0 +1,103 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Brett Gilio <194427610+collide2954@users.noreply.github.com>
+Date: Mon, 28 Dec 2026 00:45:25 +0000
+Subject: [PATCH] Wait at most five seconds for a paste on Wayland
+
+Emacs waited without limit for the program that owns the selection, so a
+program that hangs made Emacs hang too.  Also keep waiting when a
+subprocess ends in the meantime.  Emacs gave up at that point and pasted
+older text from the kill ring.
+
+diff --git a/src/pgtkselect.c b/src/pgtkselect.c
+index 49569046..99a99ae6 100644
+--- a/src/pgtkselect.c
++++ b/src/pgtkselect.c
+@@ -914,6 +914,35 @@ wait_for_property_change_unwind (void *loc)
+     property_change_reply_object = 0;
+ }
+ 
++/* Wait until the car of CELL is non-nil, but no longer than
++   `pgtk-selection-timeout' if that is positive.  */
++
++static void
++wait_for_selection_cell (Lisp_Object cell)
++{
++  intmax_t timeout = max (0, pgtk_selection_timeout);
++  struct timespec end_time
++    = timespec_add (monotonic_coarse_timespec (),
++		    make_timespec (timeout / 1000, timeout % 1000 * 1000000));
++
++  /* wait_reading_process_output also returns when a subprocess ends
++     and its last output is read, so call it until the time is up.  */
++  while (NILP (XCAR (cell)))
++    {
++      struct timespec left = make_timespec (0, 0);
++
++      if (0 < timeout)
++	{
++	  struct timespec now = monotonic_coarse_timespec ();
++	  if (timespec_cmp (end_time, now) <= 0)
++	    break;
++	  left = timespec_sub (end_time, now);
++	}
++      wait_reading_process_output (left.tv_sec, left.tv_nsec, 0, false,
++				   cell, NULL, 0);
++    }
++}
++
+ /* Actually wait for a property change.
+    IDENTIFIER should be the value that expect_property_change returned.  */
+ 
+@@ -932,12 +961,7 @@ wait_for_property_change (struct prop_location *location)
+      property_change_reply, because property_change_reply_object says so.  */
+   if (! location->arrived)
+     {
+-      intmax_t timeout = max (0, pgtk_selection_timeout);
+-      intmax_t secs = timeout / 1000;
+-      int nsecs = (timeout % 1000) * 1000000;
+-
+-      wait_reading_process_output (secs, nsecs, 0, false,
+-				   property_change_reply, NULL, 0);
++      wait_for_selection_cell (property_change_reply);
+ 
+       if (NILP (XCAR (property_change_reply)))
+ 	error ("Timed out waiting for property-notify event");
+@@ -1055,12 +1079,7 @@ pgtk_get_foreign_selection (Lisp_Object selection_symbol, Lisp_Object target_typ
+   record_unwind_protect_ptr (pgtk_cancel_atimer, &delayed_message);
+ 
+   /* This allows quits.  Also, don't wait forever.  */
+-  intmax_t timeout = max (0, pgtk_selection_timeout);
+-  intmax_t secs = timeout / 1000;
+-  int nsecs = (timeout % 1000) * 1000000;
+-
+-  wait_reading_process_output (secs, nsecs, 0, false,
+-			       reading_selection_reply, NULL, 0);
++  wait_for_selection_cell (reading_selection_reply);
+ 
+   if (NILP (XCAR (reading_selection_reply)))
+     error ("Timed out waiting for reply from selection owner");
+@@ -1956,7 +1975,7 @@ it merely informs you that they have happened.  */);
+ 	      doc: /* Number of milliseconds to wait for a selection reply.
+ If the selection owner doesn't reply in this time, we give up.
+ A value of 0 means wait as long as necessary.  */);
+-  pgtk_selection_timeout = 0;
++  pgtk_selection_timeout = 5000;
+ 
+   DEFVAR_LISP ("pgtk-selection-alias-alist", Vpgtk_selection_alias_alist,
+     doc: /* List of selections to alias to another.
+diff --git a/test/misc/test-personal-defaults.el b/test/misc/test-personal-defaults.el
+index 47818823..e6c1ad45 100644
+--- a/test/misc/test-personal-defaults.el
++++ b/test/misc/test-personal-defaults.el
+@@ -144,6 +144,11 @@
+                    (prin1-to-string (get 'default 'theme-face)))))
+       (disable-theme 'gnome))))
+ 
++(ert-deftest personal-defaults-paste-limit ()
++  "A program that does not answer cannot hold a paste forever."
++  (skip-unless (featurep 'pgtk))
++  (should (= pgtk-selection-timeout 5000)))
++
+ (provide 'test-personal-defaults)
+ 
+ ;;; test-personal-defaults.el ends here

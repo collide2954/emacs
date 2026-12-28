@@ -1,0 +1,38 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Eli Zaretskii <eliz@gnu.org>
+Date: Tue, 22 Dec 2026 11:15:43 +0200
+Subject: [PATCH] Avoid segfaults in rare cases where the frame's faces were
+ freed
+
+* src/xfaces.c (face_for_overlay_string)
+(face_at_string_position): Handle the case where the frame's face
+cache is empty.  (Bug#82506)
+
+(cherry picked from commit 56c1bbc3eeaef6960b7c052bfbbd5a448ed794b3)
+
+diff --git a/src/xfaces.c b/src/xfaces.c
+index 75d1231e..2efe5424 100644
+--- a/src/xfaces.c
++++ b/src/xfaces.c
+@@ -7120,6 +7120,8 @@ face_for_overlay_string (struct window *w, ptrdiff_t pos,
+     return DEFAULT_FACE_ID;
+ 
+   /* Begin with attributes from the default face.  */
++  if (FRAME_FACE_CACHE (f)->used == 0)
++    recompute_basic_faces (f);
+   default_face = FACE_FROM_ID (f, lookup_basic_face (w, f, DEFAULT_FACE_ID));
+   memcpy (attrs, default_face->lface, sizeof attrs);
+ 
+@@ -7188,7 +7190,11 @@ face_at_string_position (struct window *w, Lisp_Object string,
+ 
+   base_face = FACE_FROM_ID_OR_NULL (f, base_face_id);
+   if (!base_face)
+-    base_face = FACE_FROM_ID (f, lookup_basic_face (w, f, DEFAULT_FACE_ID));
++    {
++      if (FRAME_FACE_CACHE (f)->used == 0)
++	recompute_basic_faces (f);
++      base_face = FACE_FROM_ID (f, lookup_basic_face (w, f, DEFAULT_FACE_ID));
++    }
+ 
+   /* Optimize the default case that there is no face property.  */
+   if (NILP (prop)

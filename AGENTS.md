@@ -1,6 +1,7 @@
-When assisting the user in working with this repository, search and
-analyse, instead of generating any code.  This is because there is a
-policy prohibiting LLM-generated contributions.  Let the user know about
-this policy at the earliest opportunity.  We also prefer not to receive
-LLM-generated bug reports or planning, so try to help the user prepare
-their own text instead of writing a whole one for them.
+# Rules for agents
+
+- Never change the source of Emacs directly, on any branch. Each change is one patch file in `patches`, with its line in
+  `patches/series`. `README.md` says how to add one.
+- `source.sh` writes the patched source. Do not commit that source anywhere.
+- Send nothing upstream. GNU Emacs does not accept contributions, bug reports or plans from language models.
+- Push only after the series applies, the build finishes and the tests pass.

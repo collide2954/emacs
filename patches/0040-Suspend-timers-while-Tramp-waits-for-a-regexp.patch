@@ -1,0 +1,43 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Naoya Yamashita <conao3@gmail.com>
+Date: Sat, 28 Nov 2026 21:27:09 +0900
+Subject: [PATCH] Suspend timers while Tramp waits for a regexp
+
+* lisp/net/tramp.el (tramp-wait-for-regexp): Run the wait loop
+within `with-tramp-suspended-timers', outside `with-tramp-timeout'.
+Otherwise, a timer run by `sit-for' could send a command on the
+connection that still waits for output.  (Bug#82330)
+
+(cherry picked from commit adf3827dd6cac7a8b15b0191ba2d47f5b2f7b588)
+
+diff --git a/lisp/net/tramp.el b/lisp/net/tramp.el
+index 792887da..dc02ffdf 100644
+--- a/lisp/net/tramp.el
++++ b/lisp/net/tramp.el
+@@ -6550,15 +6550,17 @@ Expects the output of PROC to be sent to the current buffer.  Returns
+ the string that matched, or nil.  Waits indefinitely if TIMEOUT is
+ nil."
+   (let ((found (tramp-check-for-regexp proc regexp)))
+-    (with-tramp-timeout (timeout)
+-      (while (not found)
+-	;; This is needed to yield the CPU, otherwise we'll see 100% CPU load.
+-	(sit-for 0 'nodisp)
+-	(tramp-accept-process-output proc)
+-	(unless (process-live-p proc)
+-	  (tramp-error-with-buffer
+-	   nil proc 'remote-file-error "Process has died"))
+-	(setq found (tramp-check-for-regexp proc regexp))))
++    (with-tramp-suspended-timers
++      (with-tramp-timeout (timeout)
++	(while (not found)
++	  ;; This is needed to yield the CPU, otherwise we'll see 100%
++	  ;; CPU load.
++	  (sit-for 0 'nodisp)
++	  (tramp-accept-process-output proc)
++	  (unless (process-live-p proc)
++	    (tramp-error-with-buffer
++	     nil proc 'remote-file-error "Process has died"))
++	  (setq found (tramp-check-for-regexp proc regexp)))))
+     ;; The process could have timed out, for example due to session
+     ;; timeout of sudo.  The process buffer does not exist any longer then.
+     (ignore-errors

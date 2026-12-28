@@ -1,0 +1,58 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: =?UTF-8?q?=E7=99=BD=E9=B8=BD?=
+ <18717730+xiaobai050@users.noreply.github.com>
+Date: Thu, 5 Nov 2026 19:40:32 +0800
+Subject: [PATCH] Fix upward vertical motion over truncated long lines
+
+* src/xdisp.c (back_to_previous_line_start): Search for the actual
+line start when lines are truncated.  (Bug#82190)
+* test/src/indent-tests.el
+(indent-tests-vertical-motion-truncated-long-line): Add a regression
+test.
+
+(cherry picked from commit 37a23a595469a374fca00ddc84790eb916e12cd5)
+
+diff --git a/src/xdisp.c b/src/xdisp.c
+index a7adc063..52769e39 100644
+--- a/src/xdisp.c
++++ b/src/xdisp.c
+@@ -7580,9 +7580,12 @@ back_to_previous_line_start (struct it *it)
+   ptrdiff_t cp = IT_CHARPOS (*it), bp = IT_BYTEPOS (*it);
+ 
+   dec_both (&cp, &bp);
++  /* A truncated line occupies one screen line.  Find its real start,
++     rather than stopping inside it at the long-line search limit.  */
+   SET_WITH_NARROWED_BEGV (it, IT_CHARPOS (*it),
+ 			  find_newline_no_quit (cp, bp, -1, &IT_BYTEPOS (*it)),
+-			  get_small_narrowing_begv (it->w, IT_CHARPOS (*it)));
++			  it->line_wrap == TRUNCATE ? BEGV
++			  : get_small_narrowing_begv (it->w, IT_CHARPOS (*it)));
+ }
+ 
+ /* Find in the current buffer the first display or overlay string
+diff --git a/test/src/indent-tests.el b/test/src/indent-tests.el
+index 5c6e2586..5d80b83c 100644
+--- a/test/src/indent-tests.el
++++ b/test/src/indent-tests.el
+@@ -58,4 +58,21 @@
+       (buffer-substring-no-properties 1 14))
+     "\txxx    \tLine")))
+ 
++(ert-deftest indent-tests-vertical-motion-truncated-long-line ()
++  ;; Batch mode uses vmotion rather than the display iterator.
++  (skip-when noninteractive)
++  (save-window-excursion
++    (with-temp-buffer
++      (switch-to-buffer (current-buffer))
++      (setq-local truncate-lines t
++                  long-line-threshold 1000)
++      (insert "first\n" (make-string 60000 ?x) "\nlast")
++      (redisplay t)
++      (should (long-line-optimizations-p))
++      (dolist (count '(1 2 4))
++        (goto-char (point-max))
++        (should (= (vertical-motion (- count)) (- (min count 2))))
++        (should (= (line-number-at-pos) (max 1 (- 3 count))))
++        (should (bolp))))))
++
+ ;;; indent-tests.el ends here

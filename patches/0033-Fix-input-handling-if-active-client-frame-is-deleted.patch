@@ -1,0 +1,31 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Eli Zaretskii <eliz@gnu.org>
+Date: Wed, 4 Nov 2026 14:11:29 +0200
+Subject: [PATCH] Fix input handling if active client frame is deleted
+
+* src/keyboard.c (kbd_buffer_get_event): Return "wrong keyboard"
+indication if 'current_kboard' changes while we wait for input.
+(Bug#82153)
+
+(cherry picked from commit a44aad4d51766acb02c38f5b9e14491bc76fee75)
+
+diff --git a/src/keyboard.c b/src/keyboard.c
+index b1d14ef1..d2f0a7ae 100644
+--- a/src/keyboard.c
++++ b/src/keyboard.c
+@@ -4149,6 +4149,15 @@ kbd_buffer_get_event (KBOARD **kbp,
+ 	  wait_reading_process_output (0, 0, -1, do_display, Qnil, NULL, 0);
+ 	}
+ 
++      /* If someone changed keyboards behind our back (e.g., if the TTY
++         terminal whose frame was selected on entry was deleted), report
++         "wrong kboard" to the caller.  */
++      if (*kbp != current_kboard)
++	{
++	  *kbp = current_kboard;
++	  return make_fixnum (-2);
++	}
++
+       if (!interrupt_input && kbd_fetch_ptr == kbd_store_ptr)
+ 	gobble_input ();
+     }

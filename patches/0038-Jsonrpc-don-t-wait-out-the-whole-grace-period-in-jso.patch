@@ -1,0 +1,66 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: =?UTF-8?q?Jo=C3=A3o=20T=C3=A1vora?= <joaotavora@gmail.com>
+Date: Fri, 30 Oct 2026 13:58:14 +0000
+Subject: [PATCH] Jsonrpc: don't wait out the whole grace period in
+ jsonrpc-shutdown
+
+'accept-process-output' with PROC = nil doesn't return when the server
+exits and its sentinel runs, so even a server that exited promptly took
+at least 300ms to shut down.  Check for a started sentinel every 10ms
+instead, this makes shutdown as fast as it can be.
+
+* lisp/jsonrpc.el (jsonrpc-shutdown): Poll in 0.01s slices.
+
+* test/lisp/jsonrpc-tests.el (shutdown-promptly-after-exit): New test.
+
+(cherry picked from commit 6be4dc9ebc13a6a72c48273b2d1c9cdfd57e0b13)
+
+diff --git a/lisp/jsonrpc.el b/lisp/jsonrpc.el
+index 7e05db37..babd928a 100644
+--- a/lisp/jsonrpc.el
++++ b/lisp/jsonrpc.el
+@@ -685,11 +685,14 @@ and delete the network process."
+        for i from 0
+        while (not (process-get proc 'jsonrpc-sentinel-cleanup-started))
+        unless (or (zerop i) (< (- (float-time) start) grace)) do
++       ;; Force the sentinel to run synchronously, and exit.
+        (jsonrpc--warn "Sentinel for %s still hasn't run, deleting it!" proc)
+        (delete-process proc)
++       (cl-return)
+        do
+-       ;; Let sentinel have a chance to run
+-       (accept-process-output nil grace))
++       ;; Let sentinel have a chance to run, in short intervals as
++       ;; `accept-process-output' doesn't return just because PROC died.
++       (accept-process-output nil 0.01))
+     (when cleanup
+       (kill-buffer (process-buffer (jsonrpc--process conn)))
+       (kill-buffer (jsonrpc-stderr-buffer conn)))))
+diff --git a/test/lisp/jsonrpc-tests.el b/test/lisp/jsonrpc-tests.el
+index 92348e3d..0c5ae424 100644
+--- a/test/lisp/jsonrpc-tests.el
++++ b/test/lisp/jsonrpc-tests.el
+@@ -308,6 +308,23 @@ Vaguely similar to Julia's JETLS (bug#80623), but more complex."
+         (setq conn nil)))
+     (should-not warned)))
+ 
++(ert-deftest shutdown-promptly-after-exit ()
++  "Check `jsonrpc-shutdown' returns in time."
++  (skip-when (eq system-type 'windows-nt))
++  (let (warned elapsed)
++    (cl-letf (((symbol-function 'jsonrpc--warn)
++               (lambda (fmt &rest args)
++                 (setq warned (apply #'format fmt args)))))
++      (jsonrpc--with-python-fixture
++          ("jsonrpc-resources/server-harakiri.py" conn)
++        (jsonrpc-notify conn 'harakiri nil)
++        (let ((start (float-time)))
++          (jsonrpc-shutdown conn)
++          (setq elapsed (- (float-time) start)))
++        (setq conn nil)))
++    (should-not warned)
++    (should (< elapsed 0.25))))
++
+ (ert-deftest bug-82046-failed-send-cleans-up ()
+   (skip-when (eq system-type 'windows-nt))
+   (jsonrpc--with-python-fixture

@@ -1,0 +1,214 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: =?UTF-8?q?Jo=C3=A3o=20T=C3=A1vora?= <joaotavora@gmail.com>
+Date: Wed, 14 Oct 2026 10:24:39 +0100
+Subject: [PATCH] Jsonrpc: prevent loss of replies on reentrant requests
+ (bug#82046)
+
+Sending can yield to timers and process output, causing reentrant calls
+to the request-making and reply-processing code.  For example, if the
+server takes its time to read a big request on the other side of the
+pipe, the send blocks and a timer may make another request.  The big
+request's reply could then arrive before its continuation was set up,
+and that reply would be dropped.
+
+Also be mindful of the send exiting non-locally after the registration
+as it must be carefully cleaned up.  New tests should cover the edge
+cases.
+
+* lisp/jsonrpc.el (jsonrpc--async-request-1): Schedule continuation
+and push scontrol entry before sending; clean up in unwind form.
+(jsonrpc-request): Skip cleanup if 'jsonrpc--async-request-1'
+exited non-locally.
+
+* test/lisp/jsonrpc-tests.el (jsonrpc--test-big-blob): New constant.
+(bug-82046-failed-send-cleans-up, bug-82046-reply-during-send)
+(bug-82046-reply-parked-during-aborted-send)
+(bug-82046-aborted-send-spares-outer-request): New tests.
+
+(cherry picked from commit 114939eae502ef4626f908302eebfbec846f8e37)
+
+diff --git a/lisp/jsonrpc.el b/lisp/jsonrpc.el
+index 55d0dea8..7e05db37 100644
+--- a/lisp/jsonrpc.el
++++ b/lisp/jsonrpc.el
+@@ -509,22 +509,24 @@ to the original request (normal or error) are ignored."
+                      (while t (accept-process-output nil 30))))))
+       ;; In normal operation, continuations for error/success is
+       ;; handled by `jsonrpc--continue'.  Timeouts also remove
+-      ;; the continuation...
++      ;; the continuation...  If `jsonrpc--async-request-1' itself
++      ;; exited non-locally, it cleaned up after itself.
+       (pcase-let* ((`(,id ,_) id-and-timer))
+-        ;; ...but we still have to guard against exist explicit
+-        ;; user-quit (C-g) or the `cancel-on-input' case, so
+-        ;; discard the continuation.
+-        (jsonrpc--remove connection id (list deferred (current-buffer)))
+-        ;; Furthermore, assume a nil `retval' is a quit from
+-        ;; `accept-process-output' (either "soft" or "hard," like a
+-        ;; double C-g C-g on TTY terminals)
+-        (unless retval
+-          (when cancel-on-quit (funcall cancel-on-quit id)))
+-        ;; ...finally, whatever may have happened to this sync
+-        ;; request, it might have been holding up any outer
+-        ;; "anxious" continuations.  The following ensures we
+-        ;; call them.
+-        (jsonrpc--continue connection `(:local ,id))))
++        (when id
++          ;; ...but we still have to guard against exist explicit
++          ;; user-quit (C-g) or the `cancel-on-input' case, so
++          ;; discard the continuation.
++          (jsonrpc--remove connection id (list deferred (current-buffer)))
++          ;; Furthermore, assume a nil `retval' is a quit from
++          ;; `accept-process-output' (either "soft" or "hard," like a
++          ;; double C-g C-g on TTY terminals)
++          (unless retval
++            (when cancel-on-quit (funcall cancel-on-quit id)))
++          ;; ...finally, whatever may have happened to this sync
++          ;; request, it might have been holding up any outer
++          ;; "anxious" continuations.  The following ensures we
++          ;; call them.
++          (jsonrpc--continue connection `(:local ,id)))))
+     (cond ((eq 'error (car retval))
+            (signal 'jsonrpc-error
+                    (cons
+@@ -1002,13 +1004,10 @@ TIMEOUT is nil)."
+                        (funcall maybe-timer) id)
+                  (jsonrpc--deferred-actions connection))
+         (cl-return-from jsonrpc--async-request-1 (list id timer))))
+-    ;; Really send it thru the wire
+-    ;;
+-    (apply #'jsonrpc-connection-send connection
+-           :id id
+-           :method method
+-           (unless (eq params :jsonrpc-omit) `(:params ,params)))
+-    ;; Setup some control structures
++    ;; Setup some control structures.  Do it before sending, since
++    ;; sending may yield to process output and timers (via
++    ;; `process-send-string' or `jsonrpc-event-hook') and the reply
++    ;; could be read before the continuation exists (bug#82046).
+     ;;
+     (when sync-request
+       (push `((:local ,id)) (jsonrpc--scontrol connection)))
+@@ -1029,6 +1028,25 @@ TIMEOUT is nil)."
+                               code message)
+             :id id)))
+      (funcall maybe-timer))
++    ;; Really send it thru the wire.  If that exits non-locally, undo
++    ;; the above.  Careful: a sync request's reply may already have
++    ;; been processed, its continuation throwing through here, and
++    ;; `jsonrpc--continue' may already have popped our scontrol entry.
++    ;;
++    (let (sent)
++      (unwind-protect
++          (progn
++            (apply #'jsonrpc-connection-send connection
++                   :id id
++                   :method method
++                   (unless (eq params :jsonrpc-omit) `(:params ,params)))
++            (setq sent t))
++        (unless sent
++          (jsonrpc--remove connection id)
++          (when (and sync-request
++                     (equal (caar (jsonrpc--scontrol connection))
++                            `(:local ,id)))
++            (jsonrpc--continue connection `(:local ,id))))))
+     (list id timer)))
+ 
+ (defun jsonrpc--message (format &rest args)
+diff --git a/test/lisp/jsonrpc-tests.el b/test/lisp/jsonrpc-tests.el
+index 28f7740a..92348e3d 100644
+--- a/test/lisp/jsonrpc-tests.el
++++ b/test/lisp/jsonrpc-tests.el
+@@ -308,5 +308,92 @@ Vaguely similar to Julia's JETLS (bug#80623), but more complex."
+         (setq conn nil)))
+     (should-not warned)))
+ 
++(ert-deftest bug-82046-failed-send-cleans-up ()
++  (skip-when (eq system-type 'windows-nt))
++  (jsonrpc--with-python-fixture
++      ("jsonrpc-resources/server-emacsrpc.py" conn)
++    (delete-process (jsonrpc--process conn))
++    (should-error (jsonrpc-async-request conn '+ [1 2] :timeout 2))
++    (should-error (jsonrpc-request conn '+ [1 2] :timeout 2))
++    (should-not (jsonrpc--continuations conn))
++    (should-not (jsonrpc--scontrol conn))))
++
++;; The following tests make the write of a big request block, so that
++;; Emacs runs timers and reads process output while waiting for the pipe
++;; to drain (bug#82046).  FIXME: They also access some jsonrpc.el
++;; internals, but that's acceptable here.
++(defconst jsonrpc--test-big-blob (vector (make-string (* 1024 1024) ?x))
++  "Params big enough to fill a pipe's buffer.")
++
++(ert-deftest bug-82046-reply-during-send ()
++  (skip-when (eq system-type 'windows-nt))
++  (jsonrpc--with-python-fixture
++      ("jsonrpc-resources/server-emacsrpc.py" conn)
++    (let (result)
++      ;; The lambda will run as soon as it gets a chance _inside_ the
++      ;; big blob request's send.
++      (run-at-time 0 nil
++                   (lambda ()
++                     (setq result (jsonrpc-request conn '+ [1 2] :timeout 2))))
++      ;; We want this to return normally (2 seconds should be enough,
++      ;; ignore returns nil)
++      (should-not (jsonrpc-request conn 'ignore jsonrpc--test-big-blob
++                                   :timeout 2))
++      ;; Check the 1 + 2 was calculated remotely and everything is clean
++      (should (= 3 result))
++      (should-not (jsonrpc--continuations conn))
++      (should-not (jsonrpc--scontrol conn)))))
++
++(ert-deftest bug-82046-reply-parked-during-aborted-send ()
++  (skip-when (eq system-type 'windows-nt))
++  (jsonrpc--with-python-fixture
++      ("jsonrpc-resources/server-emacsrpc.py" conn)
++    (let (result)
++      ;; The async `+' reply will arrive during the send of the big sync
++      ;; request below, so it'll wait on the latter's sync-control
++      ;; "scontrol" entry.
++      (jsonrpc-async-request conn '+ [1 2]
++                             :success-fn (lambda (r) (setq result r))
++                             :timeout 3)
++      (jsonrpc-async-request conn 'sit-for [1] :timeout 3)
++      ;; The above sit-for will make the server stop reading for a
++      ;; while, and now we arrange for the big blob write, which will
++      ;; block, to be aborted.
++      (run-at-time 0.3 nil (lambda () (throw 'abort 'aborted)))
++      (should (eq 'aborted
++                  (catch 'abort
++                    (jsonrpc-request conn 'ignore jsonrpc--test-big-blob
++                                     :timeout 3))))
++      ;; Now there should be no outstanding synchronous request holding
++      ;; up other requests.
++      (should-not (jsonrpc--scontrol conn))
++      ;; Eventually our response should arrive (the fixture times
++      ;; out if it never does).
++      (while (not result) (accept-process-output nil 0.1))
++      (should (= 3 result)))))
++
++(ert-deftest bug-82046-aborted-send-spares-outer-request ()
++  (skip-when (eq system-type 'windows-nt))
++  (jsonrpc--with-python-fixture
++      ("jsonrpc-resources/server-emacsrpc.py" conn)
++    (let (result)
++      ;; The async `+' reply will arrive while the outer `sit-for'
++      ;; request a few lines below waits, so it'll wait on that
++      ;; request's "scontrol" entry.
++      (jsonrpc-async-request conn '+ [1 2]
++                             :success-fn (lambda (r) (setq result r))
++                             :timeout 3)
++      ;; Meanwhile, an inner sync request's blocked send is aborted.
++      ;; That mustn't disturb the outer request's scontrol entry.
++      (run-at-time 0.1 nil
++                   (lambda ()
++                     (run-at-time 0.2 nil (lambda () (throw 'abort 'aborted)))
++                     (catch 'abort
++                       (jsonrpc-request conn 'ignore jsonrpc--test-big-blob
++                                        :timeout 3))))
++      (should-not (jsonrpc-request conn 'sit-for [1] :timeout 3))
++      (while (not result) (accept-process-output nil 0.1))
++      (should (= 3 result)))))
++
+ (provide 'jsonrpc-tests)
+ ;;; jsonrpc-tests.el ends here

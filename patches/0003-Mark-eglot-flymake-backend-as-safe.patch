@@ -1,0 +1,24 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Sean Whitton <spwhitton@spwhitton.name>
+Date: Fri, 18 Sep 2026 16:43:33 +0100
+Subject: [PATCH] Mark eglot-flymake-backend as safe
+
+* lisp/progmodes/eglot.el (eglot-flymake-backend): Mark as safe.
+Do not merge to master.
+
+(cherry picked from commit 911a9ac2f8cbb3832483ba3a25023dcf12c59653)
+
+diff --git a/lisp/progmodes/eglot.el b/lisp/progmodes/eglot.el
+index 1b42951e..fb288198 100644
+--- a/lisp/progmodes/eglot.el
++++ b/lisp/progmodes/eglot.el
+@@ -3486,6 +3486,9 @@ pertaining to DIAG-SPEC."
+                              collect it)))
+          `((face . ,faces)))))))
+ 
++;; The Flymake backend does not incur any significant risk beyond those
++;; incurred by Eglot itself.
++(put 'eglot-flymake-backend 'flymake-always-safe t)
+ (defun eglot-flymake-backend (report-fn &rest _more)
+   "A Flymake backend for Eglot.
+ Calls REPORT-FN (or arranges for it to be called) when the server

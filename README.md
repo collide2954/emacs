@@ -1,0 +1,78 @@
+# Personal patches for GNU Emacs
+
+This branch has a series of patches and no source of Emacs. A script applies the series to an untouched release, and
+`packaging` builds the result as an RPM package for Fedora Silverblue 45, with GTK 3 on Wayland.
+
+| File | Content |
+|:--|:--|
+| `release` | The tag of the release and its commit |
+| `patches/*.patch` | One change in each file, with its author |
+| `patches/series` | The order of the patches |
+| `source.sh` | Writes the release into a new folder and applies the series |
+| `packaging` | The build and the test of the RPM package |
+
+**Never change the source directly.** Each change is a patch file in the series, also a fix from upstream.
+
+## Build and install
+
+The build needs `podman`. It runs in a container without a network connection, apart from the first time, when it
+also downloads the packages of the build image.
+
+1. Build the last commit. The build uses three processor cores and at most 4 GB of memory:
+
+   ```bash
+   ./packaging/build.sh
+   ```
+
+   With more free memory, `EMACS_BUILD_MEMORY=8g ./packaging/build.sh 6` is faster.
+
+2. Install the package in an empty container, and open a window of Emacs there:
+
+   ```bash
+   ./packaging/test.sh
+   ```
+
+3. Install it on the computer, then restart:
+
+   ```bash
+   rpm-ostree install ./packaging/out/emacs-*.rpm
+   ```
+
+To replace an installed build, run this command instead:
+
+```bash
+rpm-ostree install --uninstall emacs ./packaging/out/emacs-*.rpm
+```
+
+`rpm-ostree upgrade` does not update this package, because no RPM repository has it. If a build is broken, run
+`rpm-ostree rollback` and restart.
+
+## Add a patch
+
+1. Write the patched source into a new folder, as a Git repository for this work only:
+
+   ```bash
+   ./source.sh /var/tmp/emacs-edit --edit
+   ```
+
+2. Change one thing there, test it, and commit it with one line that names the change.
+3. Write the commit as the next file of the series. This example is patch 58:
+
+   ```bash
+   git -C /var/tmp/emacs-edit format-patch series --start-number 58 --zero-commit --no-signature --no-stat \
+     --output-directory "$PWD/patches"
+   ls patches/*.patch | sed 's#.*/##' >patches/series
+   ```
+
+4. Delete the folder, commit the patch file here, then build and test.
+
+A fix from upstream goes the same way, with `git format-patch -1 COMMIT` in a clone of Emacs.
+
+## Move to a new release
+
+1. Put the tag and the commit of the new release in `release`, and push the tag to this repository.
+2. Run `./source.sh`. It stops at the first patch that does not fit.
+3. Correct that patch, or remove it and its line in `patches/series` if the release already has the change.
+4. Repeat this until the full series fits. Then build and test.
+
+The old series stays in the history of this branch.

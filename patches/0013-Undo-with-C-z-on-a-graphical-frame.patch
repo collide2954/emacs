@@ -1,0 +1,92 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Brett Gilio <194427610+collide2954@users.noreply.github.com>
+Date: Sun, 27 Dec 2026 14:06:58 -0600
+Subject: [PATCH] Undo with C-z on a graphical frame
+
+
+diff --git a/doc/emacs/fixit.texi b/doc/emacs/fixit.texi
+index 37dcfbb9..8ebc2a16 100644
+--- a/doc/emacs/fixit.texi
++++ b/doc/emacs/fixit.texi
+@@ -9,7 +9,8 @@
+ 
+   In this chapter we describe commands that are useful when you catch
+ a mistake while editing.  The most fundamental of these commands is
+-the undo command @kbd{C-/} (also bound to @kbd{C-x u} and @kbd{C-_}).
++the undo command @kbd{C-/} (also bound to @kbd{C-x u}, @kbd{C-_} and,
++on graphical displays, @kbd{C-z}).
+ This undoes a single command, or a
+ part of a command (as in the case of @code{query-replace}), or several
+ consecutive character insertions.  Consecutive repetitions of
+diff --git a/doc/emacs/frames.texi b/doc/emacs/frames.texi
+index 2cce638a..d13b324f 100644
+--- a/doc/emacs/frames.texi
++++ b/doc/emacs/frames.texi
+@@ -554,8 +554,8 @@ most recently deleted frame.  With a numerical prefix argument between
+ 1 and 16, where 1 is the most recently deleted frame, undelete the
+ corresponding deleted frame.
+ 
+-@kindex C-z @r{(X windows)}
+-@item C-z
++@kindex C-x C-z @r{(X windows)}
++@item C-x C-z
+ Minimize (or iconify) the selected Emacs frame
+ (@code{suspend-frame}).  @xref{Exiting}.
+ 
+diff --git a/lisp/bindings.el b/lisp/bindings.el
+index 1dcf824f..3d1e2af2 100644
+--- a/lisp/bindings.el
++++ b/lisp/bindings.el
+@@ -1212,6 +1212,13 @@ if `inhibit-field-text-motion' is non-nil."
+ ;; suspend only the relevant terminal.
+ (substitute-key-definition 'suspend-emacs 'suspend-frame global-map)
+ 
++;; On a graphical frame, C-z undoes, as in other programs.
++;; C-x C-z still minimizes the frame.
++(define-key global-map "\C-z"
++  `(menu-item "" undo
++              :filter ,(lambda (command)
++                         (if (display-graphic-p) command 'suspend-frame))))
++
+ (define-key global-map "\C-m" 'newline)
+ (define-key global-map "\C-o" 'open-line)
+ (define-key esc-map "\C-o" 'split-line)
+diff --git a/test/misc/test-personal-defaults.el b/test/misc/test-personal-defaults.el
+new file mode 100644
+index 00000000..934ba296
+--- /dev/null
++++ b/test/misc/test-personal-defaults.el
+@@ -0,0 +1,33 @@
++;;; test-personal-defaults.el --- Tests for the defaults of this fork  -*- lexical-binding: t -*-
++
++;; Copyright (C) 2026 Brett Gilio
++
++;; This program is free software: you can redistribute it and/or modify
++;; it under the terms of the GNU General Public License as published by
++;; the Free Software Foundation, either version 3 of the License, or
++;; (at your option) any later version.
++
++;; This program is distributed in the hope that it will be useful,
++;; but WITHOUT ANY WARRANTY; without even the implied warranty of
++;; MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE.  See the
++;; GNU General Public License for more details.
++
++;; You should have received a copy of the GNU General Public License
++;; along with this program.  If not, see <https://www.gnu.org/licenses/>.
++
++;;; Code:
++
++(require 'ert)
++(require 'cl-lib)
++
++(ert-deftest personal-defaults-control-z ()
++  "C-z undoes on a graphical frame and suspends on a terminal."
++  (cl-letf (((symbol-function 'display-graphic-p) (lambda (&rest _) t)))
++    (should (eq (key-binding "\C-z") 'undo)))
++  (cl-letf (((symbol-function 'display-graphic-p) #'ignore))
++    (should (eq (key-binding "\C-z") 'suspend-frame)))
++  (should (eq (key-binding "\C-x\C-z") 'suspend-frame)))
++
++(provide 'test-personal-defaults)
++
++;;; test-personal-defaults.el ends here

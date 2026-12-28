@@ -1,0 +1,89 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Eli Zaretskii <eliz@gnu.org>
+Date: Sun, 13 Dec 2026 12:33:08 +0200
+Subject: [PATCH] Avoid segfaults in 'replace-region-contents' due to order of
+ positions
+
+* src/editfns.c (Freplace_region_contents): Fix the case of SOURCE
+being a vector with reversed order of positions.  Reported by Arthur
+Miller <arthur.miller@live.com>.
+
+* test/src/editfns-tests.el
+(editfns-tests--replace-region-positions-in-wron-order): New test.
+
+(cherry picked from commit 610d191ec23f102dc5f620e2fc0710a67b19c6a8)
+
+diff --git a/src/editfns.c b/src/editfns.c
+index 2ca9c890..072f5359 100644
+--- a/src/editfns.c
++++ b/src/editfns.c
+@@ -1970,7 +1970,7 @@ This function returns t if a non-destructive replacement could be
+ performed.  Otherwise, i.e., if MAX-SECS was exceeded, it returns
+ nil.
+ 
+-SOURCE can also be a function that will be called with no arguments
++2038SOURCE can also be a function that will be called with no arguments
+ and with current buffer narrowed to BEG..END, and should return
+ a buffer or a string.  But this is deprecated.  */)
+   (Lisp_Object beg, Lisp_Object end, Lisp_Object source,
+@@ -2017,6 +2017,7 @@ a buffer or a string.  But this is deprecated.  */)
+       /* Let Faref signal an error if SOURCE is too small.  */
+       Lisp_Object send = Faref (source, make_fixnum (2));
+       Lisp_Object sbeg = AREF (source, 1);
++      Lisp_Object sbeg0 = sbeg;
+       CHECK_BUFFER (AREF (source, 0));
+       b = XBUFFER (AREF (source, 0));
+       specpdl_ref count = SPECPDL_INDEX ();
+@@ -2026,6 +2027,14 @@ a buffer or a string.  But this is deprecated.  */)
+       unbind_to (count, Qnil);
+       min_b = XFIXNUM (sbeg);
+       size_b = XFIXNUM (send) - min_b;
++      if (!EQ (sbeg, sbeg0))
++	{
++	  /* Either SBEG and SEND were positions in the wrong order, or
++	     they were markers.  Make a new vector with two positions in
++	     the right order, since replace_range is not equipped to
++	     handle markers and positions in the wrong order.  */
++	  source = CALLN (Fvector, AREF (source, 0), sbeg, send);
++	}
+     }
+   eassume (0 <= size_b);
+   bool b_empty = size_b == 0;
+diff --git a/test/src/editfns-tests.el b/test/src/editfns-tests.el
+index 6dea4b87..5157ba4a 100644
+--- a/test/src/editfns-tests.el
++++ b/test/src/editfns-tests.el
+@@ -658,6 +658,33 @@ sufficiently large to avoid truncation."
+             (should (= m7a (+ (point-min) 7)))))
+         (widen)))))
+ 
++(ert-deftest editfns-tests--replace-region-positions-in-wron-order ()
++  "Test `replace-region-contents' when position arguments are in wrong order."
++  (with-temp-buffer
++    (insert "0123456789")
++    (let ((buf (current-buffer)))
++      (with-temp-buffer
++        (replace-region-contents 1 1 (vector buf 6 2))
++        (should (string-equal (buffer-string) "1234")))))
++
++  (with-temp-buffer
++    (insert "0123456789")
++    (let ((buf (current-buffer))
++	  (m1 (copy-marker 6))
++	  (m2 (copy-marker 2)))
++      (with-temp-buffer
++        (replace-region-contents 1 1 (vector buf m1 m2))
++        (should (string-equal (buffer-string) "1234")))))
++
++  (with-temp-buffer
++    (insert "0123456789")
++    (let ((buf (current-buffer))
++	  (m1 (copy-marker 6))
++	  (m2 (copy-marker 2)))
++      (with-temp-buffer
++        (replace-region-contents 1 1 (vector buf m2 m1))
++        (should (string-equal (buffer-string) "1234"))))))
++
+ (ert-deftest editfns-tests--insert-via-replace ()
+   (with-temp-buffer
+     (insert "bar")

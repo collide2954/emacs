@@ -1,0 +1,110 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Eli Zaretskii <eliz@gnu.org>
+Date: Fri, 20 Nov 2026 17:06:26 +0200
+Subject: [PATCH] enriched-mode: Prevent evaluation of Lisp forms in 'display'
+ props
+
+Emacs 26 introduced 'enriched-allow-eval-in-display-props', but
+the implementation still allowed nested 'display' properties
+to evaluate arbitrary Lisp forms.  These changes plug that
+hole.
+* src/buffer.h (buffer_text) <disable_display_forms>: New flag.
+* src/buffer.c (Fset_buffer__disable_display_forms): New
+primitive to set 'disable_display_forms' flag.
+(Fget_buffer_create): Initialize 'disable_display_forms' flag.
+
+* src/xdisp.c (handle_single_display_spec): Disable evaluation of
+Lisp forms if the buffer's disable_display_forms flag is set.
+
+* lisp/textmodes/enriched.el (enriched-decode-display-prop): Call
+'set-buffer--disable-display-forms' when Lisp forms in 'display'
+properties are not trusted.
+
+(cherry picked from commit 05b871751c72cf7b2b11c765c014277873e3587b)
+
+diff --git a/lisp/textmodes/enriched.el b/lisp/textmodes/enriched.el
+index c5ae2a15..7d1fb96c 100644
+--- a/lisp/textmodes/enriched.el
++++ b/lisp/textmodes/enriched.el
+@@ -552,7 +552,11 @@ the range of text to assign text property SYMBOL with value VALUE."
+       (message "Warning: invalid <x-display> parameter %s" param))
+     (if enriched-allow-eval-in-display-props
+         (list start end 'display prop)
+-      (list start end 'display (list 'disable-eval prop)))))
++      (prog1
++          (list start end 'display (list 'disable-eval prop))
++        ;; Disable evaluation of Lisp forms in nested 'display'
++        ;; properties as well.
++        (set-buffer--disable-display-forms)))))
+ 
+ (defvar enriched--markup-shown)
+ (defun enriched-toggle-markup ()
+diff --git a/src/buffer.c b/src/buffer.c
+index 8a5a8d03..aa036653 100644
+--- a/src/buffer.c
++++ b/src/buffer.c
+@@ -638,6 +638,7 @@ even if it is dead.  The return value is never nil.  */)
+   *(BUF_GPT_ADDR (b)) = *(BUF_Z_ADDR (b)) = 0; /* Put an anchor '\0'.  */
+   b->text->inhibit_shrinking = false;
+   b->text->redisplay = false;
++  b->text->disable_display_forms = false;
+ 
+   b->newline_cache = 0;
+   b->width_run_cache = 0;
+@@ -3014,6 +3015,16 @@ current buffer is cleared.  */)
+ 
+   return flag;
+ }
++
++DEFUN ("set-buffer--disable-display-forms", Fset_buffer__disable_display_forms,
++       Sset_buffer__disable_display_forms, 0, 0, 0,
++       doc: /* Disable evaluation of Lisp forms in current buffer's `display' properties.  */)
++  (void)
++{
++  current_buffer->text->disable_display_forms = 1;
++  return Qnil;
++}
++
+ 
+ DEFUN ("kill-all-local-variables", Fkill_all_local_variables,
+        Skill_all_local_variables, 0, 1, 0,
+@@ -6092,6 +6103,7 @@ There is no reason to change that value except for debugging purposes.  */);
+   defsubr (&Serase_buffer);
+   defsubr (&Sbuffer_swap_text);
+   defsubr (&Sset_buffer_multibyte);
++  defsubr (&Sset_buffer__disable_display_forms);
+   defsubr (&Skill_all_local_variables);
+ 
+   defsubr (&Soverlayp);
+diff --git a/src/buffer.h b/src/buffer.h
+index 986cc6fb..35be34d1 100644
+--- a/src/buffer.h
++++ b/src/buffer.h
+@@ -301,6 +301,11 @@ struct buffer_text
+ 
+     /* True if it needs to be redisplayed.  */
+     bool_bf redisplay : 1;
++
++    /* True if Lisp forms in 'display' properties should not be
++       evaluated.  Set when showing text from untrusted sources, such as
++       in 'enriched-decode'  */
++    bool_bf disable_display_forms : 1;
+   };
+ 
+ /* Most code should use this macro to access Lisp fields in struct buffer.  */
+diff --git a/src/xdisp.c b/src/xdisp.c
+index 22d92ef4..02dc8cb7 100644
+--- a/src/xdisp.c
++++ b/src/xdisp.c
+@@ -6140,6 +6140,11 @@ handle_single_display_spec (struct it *it, Lisp_Object spec, Lisp_Object object,
+       spec = XCDR (spec);
+     }
+ 
++  /* Unconditionally disable evaluation of forms in 'display' properties
++     if the current buffer requests that.  */
++  if (enable_eval_p && current_buffer->text->disable_display_forms)
++    enable_eval_p = false;
++
+   if (!NILP (form) && !EQ (form, Qt) && !enable_eval_p)
+     form = Qnil;
+   if (!NILP (form) && !EQ (form, Qt))

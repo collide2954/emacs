@@ -1,0 +1,29 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Eli Zaretskii <eliz@gnu.org>
+Date: Sat, 5 Dec 2026 15:01:53 +0200
+Subject: [PATCH] Avoid crashes in 'bool-vector-union'
+
+* src/data.c (wrong_length_argument): Avoid crashes when A3 is
+neither nil nor a bool-vector.  Reported by arthur miller
+<arthur.miller@live.com>.
+
+(cherry picked from commit 2398c572099f2539df639a030bb1bb63bfb9e427)
+
+diff --git a/src/data.c b/src/data.c
+index b269ec6d..35ca9304 100644
+--- a/src/data.c
++++ b/src/data.c
+@@ -123,8 +123,11 @@ wrong_length_argument (Lisp_Object a1, Lisp_Object a2, Lisp_Object a3)
+   if (NILP (a3))
+     xsignal2 (Qwrong_length_argument, size1, size2);
+   else
+-    xsignal3 (Qwrong_length_argument, size1, size2,
+-	      make_fixnum (bool_vector_size (a3)));
++    {
++      CHECK_BOOL_VECTOR (a3);
++      xsignal3 (Qwrong_length_argument, size1, size2,
++		make_fixnum (bool_vector_size (a3)));
++    }
+ }
+ 
+ AVOID

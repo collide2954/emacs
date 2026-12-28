@@ -1,0 +1,37 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Tak Kunihiro <tkk@misasa.okayama-u.ac.jp>
+Date: Thu, 3 Sep 2026 04:51:43 +0000
+Subject: [PATCH] Fix pixel scrolling after horizontal scrolling
+
+* lisp/pixel-scroll.el (pixel-point-and-height-at-unseen-line):
+Handle a nil value returned by 'posn-at-point'.  (Bug#81779)
+
+(cherry picked from commit f690f981e8acb265b16419f9a3471818fae78ad4)
+
+diff --git a/lisp/pixel-scroll.el b/lisp/pixel-scroll.el
+index ee0a0f5e..f693bc6c 100644
+--- a/lisp/pixel-scroll.el
++++ b/lisp/pixel-scroll.el
+@@ -476,13 +476,15 @@ window, and the pixel height of that line."
+     ;; restore initial position
+     (set-window-start nil pos0 t)
+     (set-window-vscroll nil vscroll0 t)
+-    (when (and line-height
+-               (> (car (posn-x-y (posn-at-point pos0)))
+-                  (line-number-display-width t)))
+-      (setq line-height (- line-height
+-                           (save-excursion
+-                             (goto-char pos0)
+-                             (line-pixel-height)))))
++    (let ((posn (posn-at-point pos0)))
++      (when (and posn
++                 line-height
++                 (> (car (posn-x-y posn))
++                    (line-number-display-width t)))
++        (setq line-height (- line-height
++                             (save-excursion
++                               (goto-char pos0)
++                               (line-pixel-height))))))
+     (cons pos line-height)))
+ 
+ (defun pixel-point-at-unseen-line ()

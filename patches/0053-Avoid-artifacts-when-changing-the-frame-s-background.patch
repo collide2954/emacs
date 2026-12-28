@@ -1,0 +1,24 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Eli Zaretskii <eliz@gnu.org>
+Date: Sat, 29 Aug 2026 14:08:12 +0300
+Subject: [PATCH] Avoid artifacts when changing the frame's background mode
+
+* lisp/frame.el (frame-background-mode): Redraw the entire
+display, to avoid leaving artifacts around.  (Bug#81739)
+
+(cherry picked from commit 4e224a7a3f0580f67aeb3a2027b1f5d21e1f8ec1)
+
+diff --git a/lisp/frame.el b/lisp/frame.el
+index d6cd3dea..670faf4a 100644
+--- a/lisp/frame.el
++++ b/lisp/frame.el
+@@ -1490,7 +1490,8 @@ e.g. (mapc \\='frame-set-background-mode (frame-list))."
+   :group 'faces
+   :set #'(lambda (var value)
+ 	   (set-default var value)
+-	   (mapc #'frame-set-background-mode (frame-list)))
++	   (mapc #'frame-set-background-mode (frame-list))
++           (redraw-display))
+   :initialize #'custom-initialize-changed
+   :type '(choice (const dark)
+ 		 (const light)

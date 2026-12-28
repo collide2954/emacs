@@ -1,0 +1,42 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Juri Linkov <juri@linkov.net>
+Date: Tue, 15 Sep 2026 20:09:55 +0300
+Subject: [PATCH] Fix flymake tests after recent trusted-content change
+
+* test/lisp/progmodes/flymake-tests.el
+(flymake-tests--call-with-fixture)
+(dummy-backends, recurrent-backend):
+Set buffer-local 'trusted-content' to :all
+(bug#81485, bug#81869).
+Do not merge to master.
+
+(cherry picked from commit 49c77fb219cbab8fc9d1b172fe754c2a2e4d9c53)
+
+diff --git a/test/lisp/progmodes/flymake-tests.el b/test/lisp/progmodes/flymake-tests.el
+index d2924982..6e65e50e 100644
+--- a/test/lisp/progmodes/flymake-tests.el
++++ b/test/lisp/progmodes/flymake-tests.el
+@@ -71,6 +71,7 @@ SEVERITY-PREDICATE is used to setup
+          (warning-minimum-log-level :error))
+     (unwind-protect
+         (with-current-buffer buffer
++          (setq-local trusted-content :all)
+           (save-excursion
+             (when sev-pred-supplied-p
+               (setq-local flymake-proc-diagnostic-type-pred severity-predicate))
+@@ -236,6 +237,7 @@ SEVERITY-PREDICATE is used to setup
+   "Test many different kinds of backends."
+   (let ((debug-on-error nil))
+   (with-temp-buffer
++    (setq-local trusted-content :all)
+     (cl-letf
+         (((symbol-function 'error-backend)
+           (lambda (report-fn)
+@@ -318,6 +320,7 @@ SEVERITY-PREDICATE is used to setup
+ (ert-deftest recurrent-backend ()
+   "Test a backend that calls REPORT-FN multiple times."
+   (with-temp-buffer
++    (setq-local trusted-content :all)
+     (let (tick)
+       (cl-letf
+           (((symbol-function 'eager-backend)

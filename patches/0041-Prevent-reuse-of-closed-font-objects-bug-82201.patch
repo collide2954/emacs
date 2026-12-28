@@ -1,0 +1,29 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: =?UTF-8?q?=E0=A4=B8=E0=A4=AE=E0=A5=80=E0=A4=B0=20=E0=A4=B8=E0=A4=BF?=
+ =?UTF-8?q?=E0=A4=82=E0=A4=B9=20Sameer=20Singh?= <lumarzeli30@gmail.com>
+Date: Mon, 9 Nov 2026 23:57:47 +0530
+Subject: [PATCH] Prevent reuse of closed font objects (bug#82201)
+
+Prevent `font_open_entity' from returning stale information
+of a closed font object.
+* src/font.c (font_clear_cache): Set FONT_TYPE_INDEX and
+FONT_OBJLIST_INDEX to Qnil.  This prevents us from using
+these slots as if they were valid.  (Bug#82057) (Bug#82201)
+
+(cherry picked from commit bc3b33c8bc6f7a07e919c273e467512253ace56f)
+
+diff --git a/src/font.c b/src/font.c
+index fed90084..5e7e5151 100644
+--- a/src/font.c
++++ b/src/font.c
+@@ -2651,8 +2651,10 @@ font_clear_cache (struct frame *f, Lisp_Object cache,
+ 			     the font.  */
+ 			  composition_gstring_cache_clear_font (val);
+ 			  driver->close_font (font);
++			  ASET (val, FONT_TYPE_INDEX, Qnil);
+ 			}
+ 		    }
++		  ASET (entity, FONT_OBJLIST_INDEX, Qnil);
+ 		  if (driver->free_entity)
+ 		    driver->free_entity (entity);
+ 		}

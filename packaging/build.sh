@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# Build the last commit as an RPM in packaging/out: ./packaging/build.sh [JOBS]
+# Build the release and the series of the last commit as an RPM in packaging/out: ./packaging/build.sh [JOBS]
 set -euo pipefail
 
 die() { echo "error: $*" >&2; exit 1; }
@@ -11,10 +11,10 @@ memory=${EMACS_BUILD_MEMORY:-4g}
 cd "$here/.."
 
 git diff --quiet HEAD || die "commit your changes first, because the RPM has only what is committed"
-tag=$(git describe --tags --abbrev=0 --match 'emacs-[0-9]*' --exclude '*-rc*')
+./release.sh
+read -r tag commit <release
 version=${tag#emacs-}
-patches=$(git rev-list --count "$tag..HEAD")
-grep -qF "AC_INIT([GNU Emacs], [$version]" configure.ac || die "configure.ac does not have version $version"
+patches=$(wc -l <patches/series)
 
 echo "==> Preparing the build image"
 image=$(podman build --quiet --memory="$memory" --memory-swap="$memory" - <"$here/Containerfile")
@@ -23,12 +23,13 @@ image=$(podman build --quiet --memory="$memory" --memory-swap="$memory" - <"$her
 work=$(mktemp -d -p /var/tmp emacs-build.XXXXXX)
 if [ -n "${KEEP_WORK:-}" ]; then echo "==> Build tree: $work"; else trap 'rm -rf "$work"' EXIT; fi
 mkdir "$work/in" "$work/top" "$work/rpm"
-git archive --prefix="emacs-$version/" --output="$work/in/emacs-$version.tar" HEAD
-cp "$here/emacs.spec" "$work/in/"
+# RPM gets the untouched release and the patch files, and applies them in the order of the series.
+git archive --prefix="emacs-$version/" --output="$work/in/emacs-$version.tar" "$commit"
+cp patches/series patches/*.patch "$here/emacs.spec" "$work/in/"
 
 # The container has no network, no capabilities and no view of the home folder. Its memory has a limit, and if
 # the computer runs short anyway, the kernel stops the build before other programs.
-echo "==> Building $tag with $patches commits on top"
+echo "==> Building $tag with $patches patches"
 podman run --rm --init --network=none --cap-drop=all --security-opt=no-new-privileges \
   --memory="$memory" --memory-swap="$memory" --cpus="$jobs" --oom-score-adj=1000 \
   --volume "$work/in:/in:ro,Z" --volume "$work/top:/top:Z" --volume "$work/rpm:/rpm:Z" \

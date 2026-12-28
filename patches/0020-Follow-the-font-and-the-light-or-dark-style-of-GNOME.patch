@@ -1,0 +1,122 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Brett Gilio <194427610+collide2954@users.noreply.github.com>
+Date: Sun, 27 Dec 2026 14:09:53 -0600
+Subject: [PATCH] Follow the font and the light or dark style of GNOME
+
+
+diff --git a/lisp/gnome-colors.el b/lisp/gnome-colors.el
+new file mode 100644
+index 00000000..11047861
+--- /dev/null
++++ b/lisp/gnome-colors.el
+@@ -0,0 +1,58 @@
++;;; gnome-colors.el --- Follow the light or dark style of GNOME  -*- lexical-binding: t -*-
++
++;; Copyright (C) 2026 Brett Gilio
++
++;; This program is free software: you can redistribute it and/or modify
++;; it under the terms of the GNU General Public License as published by
++;; the Free Software Foundation, either version 3 of the License, or
++;; (at your option) any later version.
++
++;; This program is distributed in the hope that it will be useful,
++;; but WITHOUT ANY WARRANTY; without even the implied warranty of
++;; MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE.  See the
++;; GNU General Public License for more details.
++
++;; You should have received a copy of the GNU General Public License
++;; along with this program.  If not, see <https://www.gnu.org/licenses/>.
++
++;;; Commentary:
++
++;; The colors are those of a text view in libadwaita.  They are the settings
++;; of the theme `gnome', which is below each theme that you load, so another
++;; theme replaces them.  GTK draws the menus and the tool bar.
++
++;;; Code:
++
++(defconst gnome-colors
++  '((light :foreground "#333338" :background "#ffffff" :region "#c2daf7")
++    (dark :foreground "#ffffff" :background "#1d1d20" :region "#243c5b"))
++  "The colors for each style of GNOME.
++The region is the blue accent at 30% over the background.")
++
++(deftheme gnome "The colors of GNOME, light or dark like the desktop.")
++
++(defun gnome-colors-set (style)
++  "Use the colors of GNOME for STYLE, which is `light' or `dark'.
++This is a function for `toolkit-theme-set-functions'."
++  (when-let* ((colors (alist-get style gnome-colors)))
++    (custom-theme-set-faces
++     'gnome
++     `(default ((((type graphic))
++                 :foreground ,(plist-get colors :foreground)
++                 :background ,(plist-get colors :background))))
++     `(region ((((type graphic))
++                :extend t :background ,(plist-get colors :region)))))
++    (unless (custom-theme-enabled-p 'gnome)
++      ;; Below the themes that are already there.
++      (let ((themes custom-enabled-themes))
++        (enable-theme 'gnome)
++        (mapc #'enable-theme (reverse themes))))
++    (dolist (frame (frame-list))
++      (when (display-graphic-p frame)
++        (frame-set-background-mode frame)))))
++
++(add-hook 'toolkit-theme-set-functions #'gnome-colors-set)
++
++(provide 'gnome-colors)
++
++;;; gnome-colors.el ends here
+diff --git a/lisp/loadup.el b/lisp/loadup.el
+index b2e5a05f..dae7d764 100644
+--- a/lisp/loadup.el
++++ b/lisp/loadup.el
+@@ -359,6 +359,7 @@
+       (load "pgtk-dnd")
+       (load "touch-screen")
+       (load "term/common-win")
++      (load "gnome-colors")
+       (load "term/pgtk-win")))
+ (if (fboundp 'x-create-frame)
+     ;; Do it after loading term/foo-win.el since the value of the
+diff --git a/lisp/term/pgtk-win.el b/lisp/term/pgtk-win.el
+index ffa20d21..80f3f7b6 100644
+--- a/lisp/term/pgtk-win.el
++++ b/lisp/term/pgtk-win.el
+@@ -53,6 +53,9 @@
+   (if (memq 'pgtk (mapcar 'window-system (frame-list)))
+       (error "Cannot suspend Emacs while a PGTK GUI frame exists")))
+ 
++;; Use the monospace font of GNOME, and follow a change of it.
++(setq font-use-system-font t)
++
+ (defvar pgtk-initialized nil
+   "Non-nil if pure-GTK windowing has been initialized.")
+ 
+diff --git a/test/misc/test-personal-defaults.el b/test/misc/test-personal-defaults.el
+index 8d23f1f2..47818823 100644
+--- a/test/misc/test-personal-defaults.el
++++ b/test/misc/test-personal-defaults.el
+@@ -129,6 +129,21 @@
+       (should-not (pixel-scroll--smooth-page-p nil))))
+   (should-not (pixel-scroll--smooth-page-p nil)))
+ 
++(ert-deftest personal-defaults-gnome-style ()
++  "The text area follows the font and the style of GNOME."
++  (skip-unless (featurep 'pgtk))
++  (should font-use-system-font)
++  (should (memq 'gnome-colors-set toolkit-theme-set-functions))
++  (let ((custom-enabled-themes nil))
++    (unwind-protect
++        (dolist (style '(dark light))
++          (gnome-colors-set style)
++          (should (custom-theme-enabled-p 'gnome))
++          (should (string-search
++                   (plist-get (alist-get style gnome-colors) :background)
++                   (prin1-to-string (get 'default 'theme-face)))))
++      (disable-theme 'gnome))))
++
+ (provide 'test-personal-defaults)
+ 
+ ;;; test-personal-defaults.el ends here

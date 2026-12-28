@@ -1,0 +1,287 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Brett Gilio <194427610+collide2954@users.noreply.github.com>
+Date: Mon, 28 Dec 2026 00:45:25 +0000
+Subject: [PATCH] Handle SIGCHLD safely when Lisp has more than one thread
+
+The signal handler runs in the main thread and changed the tables of
+processes and file descriptors, even while another Lisp thread was using
+them.  Once Lisp has started a thread, the handler now only sets a flag
+and wakes the threads that wait.  A thread that holds the global lock then
+does the work.  Without Lisp threads, nothing changes.
+
+diff --git a/src/process.c b/src/process.c
+index 8d185447..56a78c23 100644
+--- a/src/process.c
++++ b/src/process.c
+@@ -21,6 +21,7 @@ along with GNU Emacs.  If not, see <https://www.gnu.org/licenses/>.  */
+ 
+ #include <config.h>
+ 
++#include <stdatomic.h>
+ #include <stdio.h>
+ #include <stdlib.h>
+ #include <errno.h>
+@@ -301,6 +302,7 @@ static int child_signal_write_fd = -1;
+ static void child_signal_read (int, void *);
+ #endif
+ static void child_signal_notify (void);
++static void handle_deferred_child_signal (void);
+ 
+ /* Indexed by descriptor, gives the process (if any) for that descriptor.  */
+ static Lisp_Object chan_process[FD_SETSIZE];
+@@ -1185,6 +1187,7 @@ nil, indicating the current buffer's process.  */)
+     return process;
+ 
+   p = XPROCESS (process);
++  handle_deferred_child_signal ();
+   if (p->raw_status_new)
+     update_status (p);
+   status = p->status;
+@@ -1209,6 +1212,7 @@ If PROCESS has not yet exited or died, return 0.  */)
+   (register Lisp_Object process)
+ {
+   CHECK_PROCESS (process);
++  handle_deferred_child_signal ();
+   if (XPROCESS (process)->raw_status_new)
+     update_status (XPROCESS (process));
+   if (CONSP (XPROCESS (process)->status))
+@@ -5513,6 +5517,8 @@ wait_reading_process_output (intmax_t time_limit, int nsecs, int read_kbd,
+               wait_reading_process_output_1 ();
+         }
+ 
++      handle_deferred_child_signal ();
++
+       /* Cause C-g signals to take immediate action,
+ 	 and cause input available signals to zero out timeout.
+ 
+@@ -6732,6 +6738,7 @@ send_process (Lisp_Object proc, const char *buf, ptrdiff_t len,
+       wait_for_tls_negotiation (proc);
+     }
+ 
++  handle_deferred_child_signal ();
+   if (p->raw_status_new)
+     update_status (p);
+   if (! EQ (p->status, Qrun))
+@@ -7459,6 +7466,7 @@ process has been transmitted to the serial port.  */)
+     coding = proc_encode_coding_system[outfd];
+ 
+   /* Make sure the process is really alive.  */
++  handle_deferred_child_signal ();
+   if (XPROCESS (proc)->raw_status_new)
+     update_status (XPROCESS (proc));
+   if (! EQ (XPROCESS (proc)->status, Qrun))
+@@ -7619,6 +7627,9 @@ child_signal_read (int fd, void *data)
+ {
+   eassert (0 <= fd);
+   eassert (fd == child_signal_read_fd);
++  /* Do this before reading, so that a signal that arrives in between
++     leaves a byte for the next `pselect'.  */
++  handle_deferred_child_signal ();
+   char dummy;
+   if (emacs_read (fd, &dummy, 1) < 0 && errno != EAGAIN)
+     emacs_perror ("reading from child signal FD");
+@@ -7677,9 +7688,22 @@ static signal_handler_t volatile lib_child_handler;
+    is needed.  */
+ bool glib_installs_sigchld_handler;
+ 
++/* The SIGCHLD handler runs in the main thread.  Once there are other
++   Lisp threads, one of them can be using the tables of processes and of
++   file descriptors when the signal arrives, so the handler must not
++   change them.  It then only sets child_signal_pending, and a thread
++   that holds the global lock calls handle_deferred_child_signal.  */
++
++/* True if the handler defers its work.  This never becomes false again,
++   so the handler need not know when the last other thread is gone.  */
++static volatile sig_atomic_t child_signals_deferred;
++
++/* True if a SIGCHLD arrived whose work is still to be done.  */
++static atomic_bool child_signal_pending;
++
+ /* Handle a SIGCHLD signal by looking for known child processes of
+    Emacs whose status have changed.  For each one found, record its
+-   new status.
++   new status.  Return true if there was one.
+ 
+    All we do is change the status; we do not run sentinels or print
+    notifications.  That is saved for the next time keyboard input is
+@@ -7702,14 +7726,12 @@ bool glib_installs_sigchld_handler;
+    ** Malloc WARNING: This should never call malloc either directly or
+    indirectly; if it does, that is a bug.  */
+ 
+-static void
+-handle_child_signal (int sig)
++static bool
++record_child_status_changes (void)
+ {
+   Lisp_Object tail, proc;
+   bool changed = false;
+ 
+-  /* Find the process that signaled us, and record its status.  */
+-
+   /* The process can have been deleted by Fdelete_process, or have
+      been started asynchronously by Fcall_process.  */
+   for (tail = deleted_pid_list; CONSP (tail); tail = XCDR (tail))
+@@ -7777,7 +7799,48 @@ handle_child_signal (int sig)
+ 	}
+     }
+ 
+-  if (changed)
++  return changed;
++}
++
++/* If a SIGCHLD was deferred, record the status changes that it reported.
++   The caller must hold the global lock.  This does nothing before Lisp
++   starts a thread, because handle_child_signal then does the work.  */
++
++static void
++handle_deferred_child_signal (void)
++{
++  /* Clear the flag first, so that a signal that arrives from now on
++     sets it again.  */
++  if (atomic_load (&child_signal_pending)
++      && atomic_exchange (&child_signal_pending, false))
++    record_child_status_changes ();
++}
++
++/* Defer the work of each SIGCHLD from now on.  Call this before the
++   first Lisp thread starts, while the main thread is the only one.  */
++
++void
++defer_child_signals (void)
++{
++#ifndef WINDOWSNT
++  if (!child_signals_deferred)
++    child_signals_deferred = true;
++#endif
++}
++
++/* Handle a SIGCHLD signal.  This runs in the main thread, perhaps while
++   a different Lisp thread holds the global lock.  */
++
++static void
++handle_child_signal (int sig)
++{
++  if (child_signals_deferred)
++    {
++      atomic_store (&child_signal_pending, true);
++      if (0 <= child_signal_write_fd)
++	child_signal_notify ();
++    }
++  else if (record_child_status_changes ())
+     /* Wake up `wait_reading_process_output'.  */
+     child_signal_notify ();
+ 
+diff --git a/src/process.h b/src/process.h
+index c43f2fe1..4644d317 100644
+--- a/src/process.h
++++ b/src/process.h
+@@ -301,6 +301,7 @@ extern void delete_read_fd (int fd);
+ extern void add_write_fd (int fd, fd_callback func, void *data);
+ extern void delete_write_fd (int fd);
+ extern void catch_child_signal (void);
++extern void defer_child_signals (void);
+ extern void restore_nofile_limit (void);
+ 
+ #ifdef WINDOWSNT
+diff --git a/src/thread.c b/src/thread.c
+index e8cf497a..f8cb95b8 100644
+--- a/src/thread.c
++++ b/src/thread.c
+@@ -920,6 +920,8 @@ will be signaled.  */)
+ 
+   sys_cond_init (&new_thread->thread_condvar);
+ 
++  defer_child_signals ();
++
+   /* We'll need locking here eventually.  */
+   new_thread->next_thread = all_threads;
+   all_threads = new_thread;
+diff --git a/test/src/process-tests.el b/test/src/process-tests.el
+index 746b6501..6bcfe2d4 100644
+--- a/test/src/process-tests.el
++++ b/test/src/process-tests.el
+@@ -1091,5 +1091,84 @@ Return nil if FILENAME doesn't exist."
+   (should     (process-buffer (make-pipe-process :name "test" :buffer "test")))
+   (should-not (process-buffer (make-pipe-process :name "test" :buffer nil))))
+ 
++;; The SIGCHLD handler defers its work once Lisp has started a thread.
++(defmacro process-tests--with-thread (&rest body)
++  "Run BODY after Lisp has started a thread that conses until BODY ends."
++  (declare (indent 0) (debug t))
++  `(let* ((stop nil)
++          (thread (make-thread (lambda ()
++                                 (while (not stop)
++                                   (make-list 1000 nil)
++                                   (thread-yield))))))
++     (unwind-protect
++         (progn ,@body)
++       (setq stop t)
++       (thread-join thread))))
++
++(ert-deftest process-tests/child-status-with-thread ()
++  "A process that ends shows its status without a wait for its output."
++  (skip-unless (featurep 'threads))
++  (skip-unless (executable-find "sh"))
++  (process-tests--with-thread
++    (dolist (connection-type '(pipe pty))
++      (dolist (code '(0 7))
++        (let ((proc (make-process :name "status" :connection-type connection-type
++                                  :noquery t
++                                  :command (list "sh" "-c" (format "exit %d" code)))))
++          (with-timeout (10 (ert-fail "The process stays alive"))
++            (while (process-live-p proc)
++              (sleep-for 0.01)))
++          (should (eq (process-status proc) 'exit))
++          (should (= (process-exit-status proc) code))))
++      ;; No call here reads output or runs timers.
++      (let ((proc (make-process :name "busy" :connection-type connection-type
++                                :noquery t :command '("sh" "-c" "exit 3")))
++            (end (time-add nil 10)))
++        (while (and (process-live-p proc) (time-less-p nil end)))
++        (should (eq (process-status proc) 'exit))
++        (should (= (process-exit-status proc) 3))))))
++
++(ert-deftest process-tests/child-output-and-sentinel-with-thread ()
++  "Each process gives its full output, its exit code and one last message."
++  (skip-unless (featurep 'threads))
++  (skip-unless (executable-find "sh"))
++  (process-tests--with-thread
++    (let (ended)
++      (dotimes (i 20)
++        (make-process
++         :name (format "out%d" i) :noquery t :connection-type 'pipe
++         :buffer (generate-new-buffer " *process-tests*" t)
++         :command (list "sh" "-c" (format "echo %d; exit %d" i i))
++         :sentinel (lambda (proc _message)
++                     (unless (process-live-p proc)
++                       (push (list i (process-exit-status proc)
++                                   (with-current-buffer (process-buffer proc)
++                                     (buffer-string)))
++                             ended)
++                       (kill-buffer (process-buffer proc))))))
++      (with-timeout (20 (ert-fail (list "Not all processes ended" ended)))
++        (while (length< ended 20)
++          (accept-process-output nil 0.05)))
++      (accept-process-output nil 0.05)
++      (should (equal (sort ended :key #'car)
++                     (mapcar (lambda (i) (list i i (format "%d\n" i)))
++                             (number-sequence 0 19)))))))
++
++(ert-deftest process-tests/delete-process-with-thread ()
++  "Processes that Lisp deletes, and those without a process object, end."
++  (skip-unless (featurep 'threads))
++  (skip-unless (executable-find "sleep"))
++  (process-tests--with-thread
++    (dotimes (_ 10)
++      (let* ((proc (make-process :name "sleep" :noquery t
++                                 :command '("sleep" "100")))
++             (pid (process-id proc)))
++        (delete-process proc)
++        (should-not (process-live-p proc))
++        (with-timeout (10 (ert-fail "The deleted process stays"))
++          (while (process-attributes pid)
++            (accept-process-output nil 0.01)))))
++    (should (= (call-process "sh" nil nil nil "-c" "exit 5") 5))))
++
+ (provide 'process-tests)
+ ;;; process-tests.el ends here

@@ -1,0 +1,92 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Eli Zaretskii <eliz@gnu.org>
+Date: Sun, 13 Dec 2026 10:26:17 +0200
+Subject: [PATCH] Fix segfaults and assertion violations in 'transpose-regions'
+
+* src/editfns.c (Ftranspose_regions): Recompute buffer_intervals
+each time before the value should be used, because the tree could
+be rebalanced as result of editing operations.  Reported by Arthur
+Miller <arthur.miller@live.com>.
+
+* test/src/editfns-tests.el
+(editfns-tests--transpose-regions-intervals): New test.
+
+(cherry picked from commit 3ec525458bcfb777bc9528f707c6c459edcaf49a)
+
+diff --git a/src/editfns.c b/src/editfns.c
+index 52c45d76..2ca9c890 100644
+--- a/src/editfns.c
++++ b/src/editfns.c
+@@ -4559,10 +4559,6 @@ ring.  */)
+ 
+   INTERVAL cur_intv, tmp_interval1, tmp_interval2;
+   INTERVAL tmp_interval_mid, tmp_interval3;
+-  Lisp_Object buf;
+-
+-  XSETBUFFER (buf, current_buffer);
+-  cur_intv = buffer_intervals (current_buffer);
+ 
+   validate_region (&startr1, &endr1);
+   validate_region (&startr2, &endr2);
+@@ -4637,7 +4633,10 @@ ring.  */)
+     }
+ 
+   start2_byte = CHAR_TO_BYTE (start2);
+-  end1_byte = CHAR_TO_BYTE (end1);
++  if (end1 == start2)
++    end1_byte = start2_byte;
++  else
++    end1_byte = CHAR_TO_BYTE (end1);
+   len1_byte = end1_byte - start1_byte;
+   len2_byte = end2_byte - start2_byte;
+ 
+@@ -4689,7 +4688,12 @@ ring.  */)
+      and case 1. for the byte-related bits (len1_byte == len2_byte)
+      separately. */
+ 
++  Lisp_Object buf;
++  XSETBUFFER (buf, current_buffer);
++
++  cur_intv = buffer_intervals (current_buffer);
+   tmp_interval1 = copy_intervals (cur_intv, start1, len1);
++  cur_intv = buffer_intervals (current_buffer);
+   tmp_interval2 = copy_intervals (cur_intv, start2, len2);
+ 
+   len_mid = start2 - end1;
+@@ -4721,6 +4725,7 @@ ring.  */)
+        position.  */
+     {
+       record_change (start1, (end2 - start1));
++      cur_intv = buffer_intervals (current_buffer);
+       tmp_interval_mid = copy_intervals (cur_intv, end1, len_mid);
+       tmp_interval3 = validate_interval_range (buf, &startr1, &endr2, 0);
+       if (tmp_interval3)
+diff --git a/test/src/editfns-tests.el b/test/src/editfns-tests.el
+index 9bdd5cf5..6dea4b87 100644
+--- a/test/src/editfns-tests.el
++++ b/test/src/editfns-tests.el
+@@ -394,6 +394,24 @@ Execute tests as described by `editfns-tests--transpose-regions-tests'."
+           (dolist (marker smarkers) (set-marker marker nil))
+           (dolist (marker pmarkers) (set-marker marker nil)))))))
+ 
++(ert-deftest editfns-tests--transpose-regions-intervals ()
++  "Test handling of intervals in `transpose-regions'."
++  (with-temp-buffer
++    (insert "abcdef")
++    (put-text-property 4 6 'some-prop 1)
++    ;; Adjacent regions of equal size.
++    (transpose-regions 4 5 5 6)         ; this used to segfault
++    (should (eq (get-text-property 5 'some-prop) 1)))
++  (with-temp-buffer
++    (insert "abcdefabcdefabcdef")
++    (put-text-property 4 7 'some-prop 1)
++    (put-text-property 7 12 'other-prop 'foo)
++    ;; Adjacent regions of unequal size.
++    (transpose-regions 4 7 7 12)
++    (should (eq (get-text-property 4 'other-prop) 'foo))
++    (should (eq (get-text-property 8 'other-prop) 'foo))
++    (should (eq (get-text-property 10 'some-prop) 1))))
++
+ (ert-deftest format-c-float ()
+   (should-error (format "%c" 0.5)))
+ 

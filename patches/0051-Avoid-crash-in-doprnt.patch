@@ -1,0 +1,30 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Pip Cet <pipcet@protonmail.com>
+Date: Wed, 20 May 2026 13:53:47 +0000
+Subject: [PATCH] Avoid crash in doprnt
+
+* src/doprnt.c (doprnt): Don't access string[-1].
+
+(cherry picked from commit 3131d5660691749420467788b0aae14b1e3531d6)
+
+diff --git a/src/doprnt.c b/src/doprnt.c
+index 1a71752d..69752abc 100644
+--- a/src/doprnt.c
++++ b/src/doprnt.c
+@@ -434,7 +434,7 @@ doprnt (char *buffer, ptrdiff_t bufsize, const char *format,
+ 		{
+ 		  /* Truncate the string at character boundary.  */
+ 		  tem = bufsize;
+-		  do
++		  while (tem != 0)
+ 		    {
+ 		      tem--;
+ 		      if (CHAR_HEAD_P (string[tem]))
+@@ -444,7 +444,6 @@ doprnt (char *buffer, ptrdiff_t bufsize, const char *format,
+ 			  break;
+ 			}
+ 		    }
+-		  while (tem != 0);
+ 
+ 		  memcpy (bufptr, string, tem);
+ 		  while (tem < bufsize)

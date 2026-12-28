@@ -1,0 +1,94 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Brett Gilio <194427610+collide2954@users.noreply.github.com>
+Date: Sun, 27 Dec 2026 14:06:58 -0600
+Subject: [PATCH] Replace the selection with typed text by default
+
+
+diff --git a/doc/emacs/mark.texi b/doc/emacs/mark.texi
+index 4c802f6e..370c0a55 100644
+--- a/doc/emacs/mark.texi
++++ b/doc/emacs/mark.texi
+@@ -309,12 +309,12 @@ instead signal an error if the mark is inactive.
+ @findex delete-selection-mode
+ @findex delete-selection-local-mode
+ @vindex delete-selection-temporary-region
+-  By default, text insertion occurs normally even if the mark is
+-active---for example, typing @kbd{a} inserts the character @samp{a},
+-then deactivates the mark.  Delete Selection mode, a minor mode,
+-modifies this behavior: if you enable that mode, then inserting text
+-while the mark is active causes the text in the region to be deleted
+-first.  However, you can tune this behavior by customizing the
++  Delete Selection mode, a minor mode that is enabled by default,
++causes the text in the region to be deleted first when you insert text
++while the mark is active.  If you disable that mode, text insertion
++occurs normally even if the mark is active---for example, typing
++@kbd{a} inserts the character @samp{a}, then deactivates the mark.
++However, you can tune this behavior by customizing the
+ @code{delete-selection-temporary-region} option.  Its default value is
+ @code{nil}, but you can set it to @code{t}, in which case only
+ temporarily-active regions will be replaced: those which are set by
+diff --git a/lisp/delsel.el b/lisp/delsel.el
+index 8cc4e7b1..ae0f5e97 100644
+--- a/lisp/delsel.el
++++ b/lisp/delsel.el
+@@ -91,10 +91,8 @@ and shift-selection."
+                  (const :tag "Replace region from mouse, shift-selection, and \"C-u C-x C-x\"" t)
+                  (const :tag "Replace region from mouse and shift-selection" selection)))
+ 
+-;;;###autoload
+ (defalias 'pending-delete-mode 'delete-selection-mode)
+ 
+-;;;###autoload
+ (define-minor-mode delete-selection-mode
+   "Toggle Delete Selection mode.
+ 
+@@ -105,11 +103,12 @@ point regardless of any selection.
+ See `delete-selection-helper' and `delete-selection-pre-hook' for
+ information on adapting behavior of commands in Delete Selection mode."
+   :global t :group 'editing-basics
++  :initialize #'custom-initialize-after-file-load
++  :init-value t
+   (if (not delete-selection-mode)
+       (remove-hook 'pre-command-hook 'delete-selection-pre-hook)
+     (add-hook 'pre-command-hook 'delete-selection-pre-hook)))
+ 
+-;;;###autoload
+ (define-minor-mode delete-selection-local-mode
+   "Toggle `delete-selection-mode' only in this buffer.
+ 
+diff --git a/lisp/loadup.el b/lisp/loadup.el
+index efc9e7eb..5807718f 100644
+--- a/lisp/loadup.el
++++ b/lisp/loadup.el
+@@ -378,6 +378,7 @@
+ (load "vc/ediff-hook")
+ (load "uniquify")
+ (load "electric")
++(load "delsel")
+ (load "paren")
+ 
+ (load "emacs-lisp/shorthands")
+diff --git a/test/misc/test-personal-defaults.el b/test/misc/test-personal-defaults.el
+index 178a3826..8e74d1e9 100644
+--- a/test/misc/test-personal-defaults.el
++++ b/test/misc/test-personal-defaults.el
+@@ -38,6 +38,19 @@
+   (should (eq (get 'escape 'ascii-character) ?\C-g))
+   (should (eq (key-binding "\ex") 'execute-extended-command)))
+ 
++(ert-deftest personal-defaults-replace-selection ()
++  "Typed text replaces the active region."
++  (should delete-selection-mode)
++  (should (memq 'delete-selection-pre-hook (default-value 'pre-command-hook)))
++  (with-temp-buffer
++    (switch-to-buffer (current-buffer))
++    (insert "one two")
++    (goto-char (point-min))
++    (let ((transient-mark-mode t))
++      (push-mark (+ (point) 3) t t)
++      (execute-kbd-macro "x"))
++    (should (equal (buffer-string) "x two"))))
++
+ (provide 'test-personal-defaults)
+ 
+ ;;; test-personal-defaults.el ends here

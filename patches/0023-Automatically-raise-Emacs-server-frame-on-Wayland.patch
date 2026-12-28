@@ -1,0 +1,92 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: =?UTF-8?q?Johan=20Myr=C3=A9en?= <johan.myreen@gmail.com>
+Date: Fri, 23 Oct 2026 11:01:05 +0300
+Subject: [PATCH] Automatically raise Emacs server frame on Wayland
+
+* src/pgtkterm.c (pgtk_raise_frame): Raise the frame specified by
+the Wayland activation token, if any.
+
+* lisp/server.el (server--process-filter-1): Use Wayland
+activation token, if any, to indicate to the server which frame to
+activate.  (Bug#81989)
+
+(cherry picked from commit 877447d534449631488e8ba230a295feb328664b)
+
+diff --git a/lisp/server.el b/lisp/server.el
+index b912b185..efdbfac5 100644
+--- a/lisp/server.el
++++ b/lisp/server.el
+@@ -1190,6 +1190,8 @@ The following commands are accepted by the client:
+   (unless (consp server--process-filter-pending)
+     (sit-for time)))
+ 
++(declare-function pgtk-backend-display-class "pgtk-fns.c")
++
+ (cl-defun server--process-filter-1 (proc string)
+   (server-log (concat "Received " string) proc)
+   ;; First things first: let's check the authentication.
+@@ -1452,6 +1454,23 @@ The following commands are accepted by the client:
+ 		    (setq tty-name nil tty-type nil)
+ 		    (server-select-display display))))
+ 
++            ;; As a focus stealing prevention security measure, a
++            ;; Wayland application must present the compositor with an
++            ;; "activation token" before requesting to "activate" the
++            ;; frame.  The token comes from the invoking program (e.g. a
++            ;; file manager), and is passed to emacsclient in an
++            ;; environment variable.  Copy the token to the
++            ;; `activation-token' frame parameter of the server frame
++            ;; for the pgtk_raise_frame function.  (Bug #80926)
++            (when (and
++                   (fboundp #'pgtk-backend-display-class)
++                   (string= "GdkWaylandDisplay" (pgtk-backend-display-class)))
++	      (let* ((token
++		      (getenv-internal "XDG_ACTIVATION_TOKEN" (process-get proc 'env))))
++		(if (not token)
++		    (server-log "No XDG_ACTIVATION_TOKEN token received.\n")
++		  (set-frame-parameter frame 'activation-token token))))
++
+             (process-put
+              proc 'continuation
+              (lambda ()
+diff --git a/src/pgtkterm.c b/src/pgtkterm.c
+index ad9e38da..73d61e99 100644
+--- a/src/pgtkterm.c
++++ b/src/pgtkterm.c
+@@ -410,8 +410,27 @@ pgtk_raise_frame (struct frame *f)
+      It does not work for child frames on X, and it does not work
+      on Wayland too. */
+   block_input ();
++
++  /* If the frame is a Wayland window, get the activation token from the
++     'activation-token' frame parameter, and pass it to GDK.  On
++     Wayland, the "startup id" is the activation token, and the Wayland
++     specific backend function sends the token to the compositor using
++     the XDG Activation protocol.  */
+   if (FRAME_VISIBLE_P (f))
+-    gdk_window_raise (gtk_widget_get_window (FRAME_WIDGET (f)));
++    {
++      GdkWindow *window = gtk_widget_get_window (FRAME_WIDGET (f));
++      if (GDK_IS_WAYLAND_WINDOW (window))
++        {
++          Lisp_Object tmp = Fframe_parameter (selected_frame, Qactivation_token);
++
++          if (STRINGP (tmp))
++            {
++              gchar *token = SSDATA (tmp);
++              gdk_window_set_startup_id (window, token);
++            }
++        }
++      gdk_window_raise (window);
++    }
+   unblock_input ();
+ }
+ 
+@@ -7500,6 +7519,7 @@ syms_of_pgtkterm (void)
+   DEFSYM (Qmove, "move");
+   DEFSYM (Qlink, "link");
+   DEFSYM (Qprivate, "private");
++  DEFSYM (Qactivation_token, "activation-token");
+ 
+   Fput (Qalt, Qmodifier_value, make_fixnum (alt_modifier));
+   Fput (Qhyper, Qmodifier_value, make_fixnum (hyper_modifier));

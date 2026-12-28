@@ -26,11 +26,14 @@ Conflicts:      emacs-devel
 Conflicts:      emacsclient
 
 %description
-GNU Emacs built from a release tag and a series of personal patches. It uses GTK 3 on Wayland, and
-its Lisp files are compiled to native code.
+GNU Emacs built from an untouched release and a series of personal patches. It uses GTK 3 on
+Wayland, and its Lisp files are compiled to native code.
+
+%patchlist
+%include %{_sourcedir}/series
 
 %prep
-%autosetup
+%autosetup -p1
 
 %build
 ./autogen.sh autoconf

@@ -1,0 +1,35 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: =?UTF-8?q?Johan=20Myr=C3=A9en?= <johan.myreen@gmail.com>
+Date: Mon, 30 Nov 2026 16:40:10 +0200
+Subject: [PATCH] Eliminate delay with mouse hover on PGTK Emacs
+
+* src/pgtkterm.c (note_mouse_movement): Add calls to
+'gtk_widget_queue_draw' to invalidate the widget area, marking it
+as needing a redraw.  (Bug#80221)
+
+(cherry picked from commit 1bb2170245beca0aacc0a5a131a0855ac26be28c)
+
+diff --git a/src/pgtkterm.c b/src/pgtkterm.c
+index 733c7d27..ad9e38da 100644
+--- a/src/pgtkterm.c
++++ b/src/pgtkterm.c
+@@ -5917,6 +5917,9 @@ note_mouse_movement (struct frame *frame,
+       frame->mouse_moved = true;
+       dpyinfo->last_mouse_scroll_bar = NULL;
+       note_mouse_highlight (frame, -1, -1);
++      /* Invalidate the area if the frame widget, marking it as
++         needing a redraw (Bug#80221). */
++      gtk_widget_queue_draw (FRAME_GTK_WIDGET (frame));
+       dpyinfo->last_mouse_glyph_frame = NULL;
+       frame->last_mouse_device
+ 	= pgtk_get_device_for_event (FRAME_DISPLAY_INFO (frame),
+@@ -5934,6 +5937,9 @@ note_mouse_movement (struct frame *frame,
+       frame->mouse_moved = true;
+       dpyinfo->last_mouse_scroll_bar = NULL;
+       note_mouse_highlight (frame, event->x, event->y);
++      /* Invalidate the area if the frame widget, marking it as
++         needing a redraw (Bug#80221). */
++      gtk_widget_queue_draw (FRAME_GTK_WIDGET (frame));
+       /* Remember which glyph we're now on.  */
+       remember_mouse_glyph (frame, event->x, event->y, r);
+       dpyinfo->last_mouse_glyph_frame = frame;

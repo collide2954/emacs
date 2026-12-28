@@ -1,0 +1,35 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Yuuki Harano <masm+github@masm11.me>
+Date: Mon, 24 Aug 2026 22:28:49 +0900
+Subject: [PATCH] Fix PGTK make-frame-invisible loop takes some time
+ (bug#81014)
+
+* src/pgtkterm.c (pgtk_make_frame_invisible):
+If already invisible, do nothing.
+
+(cherry picked from commit b2b5bbfc509d4808c277c061da4a2440fae644d0)
+
+diff --git a/src/pgtkterm.c b/src/pgtkterm.c
+index 804deb5e..ed566b76 100644
+--- a/src/pgtkterm.c
++++ b/src/pgtkterm.c
+@@ -871,12 +871,15 @@ pgtk_make_frame_visible (struct frame *f)
+ void
+ pgtk_make_frame_invisible (struct frame *f)
+ {
+-  gtk_widget_hide (FRAME_WIDGET (f));
++  if (FRAME_VISIBLE_P (f))
++    {
++      gtk_widget_hide (FRAME_WIDGET (f));
+ 
+-  pgtk_wait_for_event (f, "unmap-event");
++      pgtk_wait_for_event (f, "unmap-event");
+ 
+-  SET_FRAME_VISIBLE (f, 0);
+-  SET_FRAME_ICONIFIED (f, false);
++      SET_FRAME_VISIBLE (f, 0);
++      SET_FRAME_ICONIFIED (f, false);
++    }
+ }
+ 
+ static void

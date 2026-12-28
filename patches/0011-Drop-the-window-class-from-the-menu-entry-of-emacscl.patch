@@ -1,0 +1,18 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Brett Gilio <194427610+collide2954@users.noreply.github.com>
+Date: Sun, 27 Dec 2026 14:02:54 -0600
+Subject: [PATCH] Drop the window class from the menu entry of emacsclient too
+
+
+diff --git a/etc/emacsclient.desktop b/etc/emacsclient.desktop
+index 4395d3b0..5b0a2bfd 100644
+--- a/etc/emacsclient.desktop
++++ b/etc/emacsclient.desktop
+@@ -9,7 +9,6 @@ Type=Application
+ Terminal=false
+ Categories=Development;TextEditor;
+ StartupNotify=true
+-StartupWMClass=Emacs
+ Keywords=emacsclient;
+ Actions=new-window;new-instance;
+ 

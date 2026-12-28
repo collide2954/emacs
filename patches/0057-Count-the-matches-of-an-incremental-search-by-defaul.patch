@@ -1,0 +1,47 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Brett Gilio <194427610+collide2954@users.noreply.github.com>
+Date: Mon, 28 Dec 2026 00:45:25 +0000
+Subject: [PATCH] Count the matches of an incremental search by default
+
+
+diff --git a/doc/emacs/search.texi b/doc/emacs/search.texi
+index 314f1de8..2ef6b67a 100644
+--- a/doc/emacs/search.texi
++++ b/doc/emacs/search.texi
+@@ -2228,7 +2228,7 @@ matches.  Thus, smaller values make Emacs more responsive.
+ 
+ @item isearch-lazy-count
+ Show the current match number and the total number of matches in the
+-search prompt.
++search prompt.  This is enabled by default.
+ 
+ @item lazy-count-prefix-format
+ @itemx lazy-count-suffix-format
+diff --git a/lisp/isearch.el b/lisp/isearch.el
+index 92bd9af6..27e9da71 100644
+--- a/lisp/isearch.el
++++ b/lisp/isearch.el
+@@ -360,7 +360,7 @@ this variable is set to the symbol `all-windows'."
+   :group 'lazy-highlight
+   :group 'isearch)
+ 
+-(defcustom isearch-lazy-count nil
++(defcustom isearch-lazy-count t
+   "Show match numbers in the search prompt.
+ When both this option and `isearch-lazy-highlight' are non-nil,
+ show the current match number and the total number of matches
+diff --git a/test/misc/test-personal-defaults.el b/test/misc/test-personal-defaults.el
+index e6c1ad45..e69805e4 100644
+--- a/test/misc/test-personal-defaults.el
++++ b/test/misc/test-personal-defaults.el
+@@ -149,6 +149,10 @@
+   (skip-unless (featurep 'pgtk))
+   (should (= pgtk-selection-timeout 5000)))
+ 
++(ert-deftest personal-defaults-search-count ()
++  "An incremental search shows the number of the match and the total."
++  (should isearch-lazy-count))
++
+ (provide 'test-personal-defaults)
+ 
+ ;;; test-personal-defaults.el ends here

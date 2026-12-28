@@ -1,0 +1,182 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Brett Gilio <194427610+collide2954@users.noreply.github.com>
+Date: Sun, 27 Dec 2026 14:08:45 -0600
+Subject: [PATCH] Keep the minibuffer at one line
+
+
+diff --git a/lisp/loadup.el b/lisp/loadup.el
+index 5807718f..b2e5a05f 100644
+--- a/lisp/loadup.el
++++ b/lisp/loadup.el
+@@ -379,6 +379,7 @@
+ (load "uniquify")
+ (load "electric")
+ (load "delsel")
++(load "one-line-echo")
+ (load "paren")
+ 
+ (load "emacs-lisp/shorthands")
+diff --git a/lisp/minibuffer.el b/lisp/minibuffer.el
+index 3d1fb7c6..1a36467e 100644
+--- a/lisp/minibuffer.el
++++ b/lisp/minibuffer.el
+@@ -948,7 +948,8 @@ via `set-message-function'."
+ 
+ (setq set-message-function 'set-message-functions)
+ 
+-(defcustom set-message-functions '(set-minibuffer-message)
++(defcustom set-message-functions
++  '(set-minibuffer-message one-line-echo-set-message)
+   "List of functions to handle display of echo-area messages.
+ Each function is called with one argument that is the text of a message.
+ If a function returns nil, a previous message string is given to the
+diff --git a/lisp/one-line-echo.el b/lisp/one-line-echo.el
+new file mode 100644
+index 00000000..adb4a33f
+--- /dev/null
++++ b/lisp/one-line-echo.el
+@@ -0,0 +1,103 @@
++;;; one-line-echo.el --- Keep the echo area at one line  -*- lexical-binding: t -*-
++
++;; Copyright (C) 2026 Brett Gilio
++
++;; This program is free software: you can redistribute it and/or modify
++;; it under the terms of the GNU General Public License as published by
++;; the Free Software Foundation, either version 3 of the License, or
++;; (at your option) any later version.
++
++;; This program is distributed in the hope that it will be useful,
++;; but WITHOUT ANY WARRANTY; without even the implied warranty of
++;; MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE.  See the
++;; GNU General Public License for more details.
++
++;; You should have received a copy of the GNU General Public License
++;; along with this program.  If not, see <https://www.gnu.org/licenses/>.
++
++;;; Commentary:
++
++;; The minibuffer window stays one line high, so that a message never moves the text above it.  The echo
++;; area shows the first line of a longer message.  If a command printed the message, a window at the bottom
++;; shows all of it until the next command.
++
++;; A question that does not fit in one line is the exception.  Its minibuffer grows, because an answer to
++;; half of a question can do harm.
++
++;;; Code:
++
++(defvar one-line-echo-prompt-height 0.25
++  "Value of `max-mini-window-height' for a prompt longer than one line.")
++
++(defvar one-line-echo--pending nil
++  "A cons of the line in the echo area and the message that it stands for.")
++
++(defvar one-line-echo--window nil
++  "The window that shows a long message.")
++
++(defun one-line-echo--first-line (message)
++  "Return MESSAGE if it fits in the echo area, or else a line that does."
++  (let ((width (1- (window-width (minibuffer-window))))
++        (end (string-search "\n" message)))
++    (if (and (null end) (<= (string-width message) width))
++        message
++      (truncate-string-to-width (concat (substring message 0 end) "…")
++                                width nil nil "…"))))
++
++(defun one-line-echo-set-message (message)
++  "Return the part of MESSAGE for the echo area.
++This is a function for `set-message-functions'."
++  (let* ((text (string-trim-right message "\n+"))
++         (line (one-line-echo--first-line text)))
++    ;; A timer, such as the one of Eldoc, runs while Emacs is idle.  Its messages do not open a window.
++    (setq one-line-echo--pending
++          (and (not (equal line text))
++               (not (current-idle-time))
++               (cons line text)))
++    line))
++
++(defun one-line-echo--show ()
++  "Show the message of the last command in a window if it was cut."
++  (when one-line-echo--pending
++    (let ((pending one-line-echo--pending))
++      (setq one-line-echo--pending nil)
++      (when (and (equal (current-message) (car pending))
++                 (not (active-minibuffer-window)))
++        (with-current-buffer (get-buffer-create "*Long Message*")
++          (let ((inhibit-read-only t))
++            (erase-buffer)
++            (insert (cdr pending))
++            (goto-char (point-min)))
++          (special-mode)
++          (setq one-line-echo--window
++                (display-buffer (current-buffer)
++                                '(display-buffer-in-side-window
++                                  (side . bottom) (slot . 0)
++                                  (window-height . fit-window-to-buffer)))))))))
++
++(defun one-line-echo--hide ()
++  "Remove the window of a long message, unless it is selected."
++  (when one-line-echo--window
++    (when (and (window-live-p one-line-echo--window)
++               (not (eq one-line-echo--window (selected-window)))
++               (equal (buffer-name (window-buffer one-line-echo--window))
++                      "*Long Message*"))
++      (quit-restore-window one-line-echo--window 'bury))
++    (setq one-line-echo--window nil)))
++
++(defun one-line-echo--fit-prompt ()
++  "Let the minibuffer grow if its prompt is longer than one line."
++  (let ((prompt (minibuffer-prompt)))
++    (when (and prompt
++               (or (string-search "\n" prompt)
++                   (>= (string-width prompt) (window-width (minibuffer-window)))))
++      (setq-local max-mini-window-height one-line-echo-prompt-height))))
++
++(setq max-mini-window-height 1)
++(add-hook 'minibuffer-setup-hook #'one-line-echo--fit-prompt)
++(add-hook 'pre-command-hook #'one-line-echo--hide)
++(add-hook 'post-command-hook #'one-line-echo--show)
++
++(provide 'one-line-echo)
++
++;;; one-line-echo.el ends here
+diff --git a/test/misc/test-personal-defaults.el b/test/misc/test-personal-defaults.el
+index fca1f4fb..036b67b4 100644
+--- a/test/misc/test-personal-defaults.el
++++ b/test/misc/test-personal-defaults.el
+@@ -86,6 +86,36 @@
+       (should (= (length (window-list)) 2))
+       (should (window-live-p main)))))
+ 
++(ert-deftest personal-defaults-one-line-echo ()
++  "A long message leaves one line in the echo area and opens a window."
++  (should (= max-mini-window-height 1))
++  (save-window-excursion
++    (delete-other-windows)
++    (should (equal (one-line-echo-set-message "short") "short"))
++    (should-not one-line-echo--pending)
++    (let ((long (concat "first\n" (make-string 500 ?x))))
++      (should (equal (one-line-echo-set-message long) "first…"))
++      (should (equal (cdr one-line-echo--pending) long))
++      (cl-letf (((symbol-function 'current-message) (lambda () "first…")))
++        (one-line-echo--show))
++      (should (get-buffer-window "*Long Message*"))
++      (one-line-echo--hide)
++      (should-not (get-buffer-window "*Long Message*")))
++    (should (< (string-width (one-line-echo-set-message (make-string 500 ?x)))
++               (window-width (minibuffer-window))))))
++
++(ert-deftest personal-defaults-long-prompt ()
++  "Only a prompt that does not fit in one line makes the minibuffer grow."
++  (cl-letf (((symbol-function 'minibuffer-prompt) (lambda () "File: ")))
++    (with-temp-buffer
++      (one-line-echo--fit-prompt)
++      (should-not (local-variable-p 'max-mini-window-height))))
++  (cl-letf (((symbol-function 'minibuffer-prompt)
++             (lambda () (make-string 500 ?x))))
++    (with-temp-buffer
++      (one-line-echo--fit-prompt)
++      (should (equal max-mini-window-height one-line-echo-prompt-height)))))
++
+ (provide 'test-personal-defaults)
+ 
+ ;;; test-personal-defaults.el ends here

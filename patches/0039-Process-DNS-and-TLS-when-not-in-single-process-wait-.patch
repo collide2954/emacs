@@ -1,0 +1,26 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Robert Pluim <rpluim@gmail.com>
+Date: Mon, 2 Nov 2026 17:48:40 +0100
+Subject: [PATCH] Process DNS and TLS when not in single-process wait mode
+
+* src/process.c (wait_reading_process_output): Process any async
+DNS and TLS handshake events when ! just_wait_proc (Bug#82133).
+
+(cherry picked from commit 87b04b49de5d9b245f0a83ed2dcc17146084186e)
+
+diff --git a/src/process.c b/src/process.c
+index 0ff8e098..82a49c63 100644
+--- a/src/process.c
++++ b/src/process.c
+@@ -5419,7 +5419,10 @@ wait_reading_process_output (intmax_t time_limit, int nsecs, int read_kbd,
+ 	  {
+ 	    p = XPROCESS (aproc);
+ 
+-	    if (! wait_proc || p == wait_proc)
++	    if (! wait_proc || p == wait_proc
++		|| ! just_wait_proc ) /* Allow async DNS and TLS
++	       handshakes to proceed when not waiting on only a single
++	       process (Bug#82133).  */
+ 	      {
+ #ifdef HAVE_GETADDRINFO_A
+ 		/* Check for pending DNS requests. */

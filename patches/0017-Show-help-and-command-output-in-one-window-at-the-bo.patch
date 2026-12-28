@@ -1,0 +1,74 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Brett Gilio <194427610+collide2954@users.noreply.github.com>
+Date: Sun, 27 Dec 2026 14:08:45 -0600
+Subject: [PATCH] Show help and command output in one window at the bottom
+
+
+diff --git a/lisp/window.el b/lisp/window.el
+index d958bfcd..b0d3abbf 100644
+--- a/lisp/window.el
++++ b/lisp/window.el
+@@ -8084,7 +8084,18 @@ other code that sets this variable.
+ See `other-frame-prefix' for an example of use.")
+ (put 'display-buffer-overriding-action 'risky-local-variable t)
+ 
+-(defcustom display-buffer-alist nil
++(defcustom display-buffer-alist
++  '(((or (category . warning)
++         (derived-mode . help-mode)
++         (derived-mode . apropos-mode)
++         (derived-mode . compilation-mode)
++         (derived-mode . occur-mode)
++         (derived-mode . xref--xref-buffer-mode)
++         "\\`\\*\\(?:Shell Command Output\\|Async Shell Command\\|Compile-Log\\)\\*")
++     (display-buffer-reuse-window display-buffer-in-side-window)
++     (side . bottom)
++     (slot . 0)
++     (window-height . 0.33)))
+   "Alist of user-defined conditional actions for `display-buffer'.
+ Its value takes effect before processing the ACTION argument of
+ `display-buffer' and before `display-buffer-base-action' and
+diff --git a/test/lisp/progmodes/etags-tests.el b/test/lisp/progmodes/etags-tests.el
+index 9ddf9e20..11e2b9e4 100644
+--- a/test/lisp/progmodes/etags-tests.el
++++ b/test/lisp/progmodes/etags-tests.el
+@@ -41,6 +41,9 @@
+   "Test finding tags with local and global tags tables."
+   (let ((buf-with-global-tags (get-buffer-create "*buf-global*"))
+         (buf-with-local-tags (get-buffer-create "*buf-local*"))
++        ;; No window shows these buffers, so a side window that closes
++        ;; would make another buffer current.
++        (display-buffer-alist nil)
+         xref-buf)
+     (set-buffer buf-with-global-tags)
+     (setq default-directory (expand-file-name "."))
+diff --git a/test/misc/test-personal-defaults.el b/test/misc/test-personal-defaults.el
+index f5f19469..fca1f4fb 100644
+--- a/test/misc/test-personal-defaults.el
++++ b/test/misc/test-personal-defaults.el
+@@ -67,6 +67,25 @@
+                     "File a exists; overwrite? "))
+     (should (yes-or-no-careful-p prompt))))
+ 
++(ert-deftest personal-defaults-bottom-window ()
++  "Help, search results and command output share one window at the bottom."
++  (save-window-excursion
++    (delete-other-windows)
++    (let ((main (selected-window))
++          windows)
++      (with-temp-buffer
++        (insert "one\ntwo\n")
++        (occur "one"))
++      (push (get-buffer-window "*Occur*") windows)
++      (describe-variable 'fill-column)
++      (push (get-buffer-window (help-buffer)) windows)
++      (shell-command "echo one; echo two")
++      (push (get-buffer-window "*Shell Command Output*") windows)
++      (should (window-live-p (car windows)))
++      (should (eq (window-parameter (car windows) 'window-side) 'bottom))
++      (should (= (length (window-list)) 2))
++      (should (window-live-p main)))))
++
+ (provide 'test-personal-defaults)
+ 
+ ;;; test-personal-defaults.el ends here

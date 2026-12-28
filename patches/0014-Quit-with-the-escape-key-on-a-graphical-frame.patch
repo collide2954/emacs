@@ -1,0 +1,56 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Brett Gilio <194427610+collide2954@users.noreply.github.com>
+Date: Sun, 27 Dec 2026 14:06:58 -0600
+Subject: [PATCH] Quit with the escape key on a graphical frame
+
+
+diff --git a/doc/emacs/trouble.texi b/doc/emacs/trouble.texi
+index dbb1cfd8..40d02138 100644
+--- a/doc/emacs/trouble.texi
++++ b/doc/emacs/trouble.texi
+@@ -112,6 +112,10 @@ recursive edit.
+ 
+ @findex keyboard-escape-quit
+ @kindex ESC ESC ESC
++  On graphical displays, the @key{ESC} key does the same as @kbd{C-g},
++except that it cannot interrupt a command that is running.  What follows
++applies to text terminals.
++
+   The sequence @kbd{@key{ESC} @key{ESC} @key{ESC}}
+ (@code{keyboard-escape-quit}) can either quit or abort.  (We defined
+ it this way because @key{ESC} means ``get out'' in many PC programs.)
+diff --git a/lisp/simple.el b/lisp/simple.el
+index 26f0c5bc..1524ebe0 100644
+--- a/lisp/simple.el
++++ b/lisp/simple.el
+@@ -10876,7 +10876,8 @@ PREFIX is the string that represents this modifier in an event type symbol."
+    (linefeed ?\n)
+    (clear ?\C-l)
+    (return ?\C-m)
+-   (escape ?\e)
++   ;; A terminal sends the character ESC, which stays the Meta prefix.
++   (escape ?\C-g)
+    ))
+ 
+ ;;;;
+diff --git a/test/misc/test-personal-defaults.el b/test/misc/test-personal-defaults.el
+index 934ba296..178a3826 100644
+--- a/test/misc/test-personal-defaults.el
++++ b/test/misc/test-personal-defaults.el
+@@ -28,6 +28,16 @@
+     (should (eq (key-binding "\C-z") 'suspend-frame)))
+   (should (eq (key-binding "\C-x\C-z") 'suspend-frame)))
+ 
++(ert-deftest personal-defaults-escape ()
++  "The escape key is the same as C-g, and the character ESC is Meta."
++  (should (eq (condition-case nil
++                  (progn (execute-kbd-macro [escape]) 'finished)
++                (quit 'quit))
++              'quit))
++  (should (equal (lookup-key local-function-key-map [escape]) [?\C-g]))
++  (should (eq (get 'escape 'ascii-character) ?\C-g))
++  (should (eq (key-binding "\ex") 'execute-extended-command)))
++
+ (provide 'test-personal-defaults)
+ 
+ ;;; test-personal-defaults.el ends here

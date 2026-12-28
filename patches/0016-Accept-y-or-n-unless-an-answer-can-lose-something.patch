@@ -1,0 +1,108 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Brett Gilio <194427610+collide2954@users.noreply.github.com>
+Date: Sun, 27 Dec 2026 14:08:44 -0600
+Subject: [PATCH] Accept y or n unless an answer can lose something
+
+
+diff --git a/lisp/simple.el b/lisp/simple.el
+index 1524ebe0..4193acad 100644
+--- a/lisp/simple.el
++++ b/lisp/simple.el
+@@ -11518,8 +11518,7 @@ killed."
+            '((?y "yes" "kill buffer without saving")
+              (?n "no" "exit without doing anything")
+              (?s "save and then kill" "save the buffer and then kill it"))
+-           nil nil (and (not use-short-answers)
+-                        (not (use-dialog-box-p)))))))
++           nil nil (not (use-dialog-box-p))))))
+     (if (equal response "no")
+         nil
+       (unless (equal response "yes")
+diff --git a/lisp/subr.el b/lisp/subr.el
+index b465738f..6378fb38 100644
+--- a/lisp/subr.el
++++ b/lisp/subr.el
+@@ -4145,6 +4145,23 @@ confusing to some users.")
+                from--tty-menu-p)            ; invoked via TTY menu
+            use-dialog-box)))
+ 
++(defvar yes-or-no-careful-regexp
++  (concat "\\<\\(?:"
++          "delet\\|discard\\|eras\\|remov\\|los\\(?:e\\|t\\|ing\\)\\|"
++          "overwrit\\|replac\\|clobber\\|revert\\|reread\\|reset\\|"
++          "rewrit\\|kill\\|exit\\|quit\\|steal\\|abandon\\|"
++          "changed since\\|unsaved\\|uncommitted"
++          "\\)")
++  "Regexp matching questions that need the answer \"yes\" or \"no\" in full.
++These are the questions about deleting something or losing changes.
++See `use-short-answers'.")
++
++(defun yes-or-no-careful-p (prompt)
++  "Return non-nil if PROMPT asks about deleting something or losing changes."
++  (let ((case-fold-search t))
++    (with-syntax-table (standard-syntax-table)
++      (string-match-p yes-or-no-careful-regexp prompt))))
++
+ (defun y-or-n-p (prompt)
+   "Ask user a \"y or n\" question.
+ Return t if answer is \"y\" and nil if it is \"n\".
+diff --git a/src/fns.c b/src/fns.c
+index 1158f100..feb753cb 100644
+--- a/src/fns.c
++++ b/src/fns.c
+@@ -3618,7 +3618,8 @@ has been confirmed.
+ 
+ If the `use-short-answers' variable is non-nil, instead of asking for
+ \"yes\" or \"no\", this function will ask for \"y\" or \"n\" (and
+-ignore the value of `yes-or-no-prompt').
++ignore the value of `yes-or-no-prompt'), unless PROMPT matches
++`yes-or-no-careful-regexp'.
+ 
+ If dialog boxes are supported, this function will use a dialog box
+ if `use-dialog-box' is non-nil and the last input event was produced
+@@ -3645,7 +3646,7 @@ by a mouse, or by some window-system gesture, or via a menu.  */)
+       return obj;
+     }
+ 
+-  if (use_short_answers)
++  if (use_short_answers && NILP (calln (Qyes_or_no_careful_p, prompt)))
+     return calln (Qy_or_n_p, prompt);
+ 
+   ptrdiff_t promptlen = SCHARS (prompt);
+@@ -6862,7 +6863,8 @@ is intended to be used when users are expected not to respond too
+ quickly, but to take their time and perhaps think about the answer.
+ The same variable also affects the function `read-answer'.  See also
+ `yes-or-no-prompt'.  */);
+-  use_short_answers = false;
++  use_short_answers = true;
++  DEFSYM (Qyes_or_no_careful_p, "yes-or-no-careful-p");
+ 
+   DEFVAR_LISP ("yes-or-no-prompt", Vyes_or_no_prompt,
+     doc: /* String to append when `yes-or-no-p' asks a question.
+diff --git a/test/misc/test-personal-defaults.el b/test/misc/test-personal-defaults.el
+index 8e74d1e9..f5f19469 100644
+--- a/test/misc/test-personal-defaults.el
++++ b/test/misc/test-personal-defaults.el
+@@ -51,6 +51,22 @@
+       (execute-kbd-macro "x"))
+     (should (equal (buffer-string) "x two"))))
+ 
++(ert-deftest personal-defaults-short-answers ()
++  "Only a question about losing something needs a full answer."
++  (should use-short-answers)
++  (dolist (prompt '("Create destination dir `a'? "
++                    "File a is write-protected; try to save anyway? "))
++    (cl-letf (((symbol-function 'y-or-n-p) (lambda (_) 'short)))
++      (should (eq (yes-or-no-p prompt) 'short))))
++  (dolist (prompt '("Discard edits and reread from a? "
++                    "Modified buffers exist; exit anyway? "
++                    "Buffer a modified; kill anyway? "
++                    "a has changed since visited or saved.  Save anyway? "
++                    "Recursively delete a? "
++                    "Permanently delete 1f from the revision history?"
++                    "File a exists; overwrite? "))
++    (should (yes-or-no-careful-p prompt))))
++
+ (provide 'test-personal-defaults)
+ 
+ ;;; test-personal-defaults.el ends here
