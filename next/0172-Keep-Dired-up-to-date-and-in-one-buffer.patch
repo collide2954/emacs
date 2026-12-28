@@ -1,7 +1,7 @@
 From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
 From: Brett Gilio <194427610+collide2954@users.noreply.github.com>
 Date: Mon, 28 Dec 2026 07:02:01 +0000
-Subject: [PATCH 172/173] Keep Dired up to date, and in one buffer
+Subject: [PATCH 172/182] Keep Dired up to date, and in one buffer
 
 A Dired buffer now follows changes in its folder, and opening a folder in
 it kills the buffer, unless files are marked or flagged there.
@@ -205,10 +205,10 @@ index 47ead6a..89ea1b5 100644
        ;; On MS-Windows, get rid of 8+3 short names in test-dir, if the
        ;; corresponding long file names exist, otherwise such names trip
 diff --git a/test/misc/test-personal-defaults.el b/test/misc/test-personal-defaults.el
-index 372ab40..51b11e7 100644
+index 595a3b5..5592677 100644
 --- a/test/misc/test-personal-defaults.el
 +++ b/test/misc/test-personal-defaults.el
-@@ -382,6 +382,33 @@ The new Emacs runs in a terminal of its own."
+@@ -384,6 +384,33 @@ The new Emacs runs in a terminal of its own."
                (should (equal (funcall files) '("zoo" "apple" "file2.txt" "file10.txt")))))
          (kill-buffer buffer)))))
  

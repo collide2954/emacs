@@ -1,0 +1,85 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: kobarity <kobarity@gmail.com>
+Date: Sun, 1 Nov 2026 21:24:21 +0900
+Subject: [PATCH 180/182] Support Ruff in compilation-mode
+
+* lisp/progmodes/compile.el
+(compilation-error-regexp-alist-alist): Add ruff regexp.
+* test/lisp/progmodes/compile-tests.el
+(compile-tests--test-regexps-data):
+(compile-test-error-regexps): Add tests for ruff.
+* etc/compilation.txt (symbol): Add ruff examples.
+
+(cherry picked from commit 7a1592c93b8276627c03695452b8ce63bce6a68a)
+
+diff --git a/etc/compilation.txt b/etc/compilation.txt
+index e05abc3..4ac776b 100644
+--- a/etc/compilation.txt
++++ b/etc/compilation.txt
+@@ -753,6 +753,15 @@ symbol: php
+ Parse error: parse error, unexpected $ in main.php on line 59
+ Fatal error: Call to undefined function: mysql_pconnect() in db.inc on line 66
+ 
++* Ruff
++
++symbol: ruff
++
++F401 [*] `sys` imported but unused
++ --> main.py:1:8
++unused-variable: Local variable `var` is assigned to but never used
++ --> src/lib.py:7:5
++
+ * Rust
+ 
+ symbols: rust rust-panic
+diff --git a/lisp/progmodes/compile.el b/lisp/progmodes/compile.el
+index 57dfb23..7016324 100644
+--- a/lisp/progmodes/compile.el
++++ b/lisp/progmodes/compile.el
+@@ -448,6 +448,19 @@ of[ \t]+\"?\\([a-zA-Z]?:?[^\":\n]+\\)\"?:" 3 2 nil (1))
+      (2 compilation-warning-face)
+      (3 compilation-info-face))
+ 
++    ;; This must precede the `gnu' rule or the latter would match instead.
++    (ruff
++     ,(rx bol
++          (or (: (+ (in "A-Z")) (+ (in "0-9")))
++              (: (+ (in "a-z" "0-9" "-")) ":"))
++          " " (not " ") (+ nonl)
++          "\n" (* " ") "-->"
++          " " (group-n 1 (+ nonl))                  ; file
++          ":" (group-n 2 (in "1-9") (* (in "0-9"))) ; line
++          ":" (group-n 3 (in "1-9") (* (in "0-9"))) ; column
++          eol)
++     1 2 3 2)
++
+     ;; Tested with Lua 5.1, 5.2, 5.3, 5.4, and LuaJIT 2.1.
+     (lua
+      ,(rx bol
+diff --git a/test/lisp/progmodes/compile-tests.el b/test/lisp/progmodes/compile-tests.el
+index cd8e41c..7ccb204 100644
+--- a/test/lisp/progmodes/compile-tests.el
++++ b/test/lisp/progmodes/compile-tests.el
+@@ -389,6 +389,13 @@
+      1 nil 59 "main.php" error)
+     (php "Fatal error: Call to undefined function: mysql_pconnect() in db.inc on line 66"
+      1 nil 66 "db.inc" error)
++    ;; ruff
++    (ruff
++     "F401 [*] `sys` imported but unused\n --> main.py:1:8"
++     1 8 1 "main.py" error)
++    (ruff
++     "unused-variable: Local variable `var` is assigned to but never used\n --> src/lib.py:7:5"
++     1 5 7 "src/lib.py" error)
+     ;; rust
+     (rust
+      "error[E0277]: `Foo` is not an iterator\n --> src/main.rs:4:16"
+@@ -570,7 +577,7 @@ The test data is in `compile-tests--test-regexps-data'."
+                    1 15 5 "alpha.c")))
+         (compile--test-error-line test))
+ 
+-      (should (eq compilation-num-errors-found 111))
++      (should (eq compilation-num-errors-found 113))
+       (should (eq compilation-num-warnings-found 37))
+       (should (eq compilation-num-infos-found 38)))))
+ 

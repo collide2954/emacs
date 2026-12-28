@@ -1,7 +1,7 @@
 From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
 From: Naoya Yamashita <conao3@gmail.com>
 Date: Sat, 5 Dec 2026 09:46:20 -0500
-Subject: [PATCH 174/177] Send Tramp shell setup commands in batches
+Subject: [PATCH 174/182] Send Tramp shell setup commands in batches
 
 * lisp/net/tramp-sh.el (tramp-bundle-read-file-names): Bundle script
 definitions with the command via `tramp-send-commands-batch'.

@@ -1,0 +1,32 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Naoya Yamashita <conao3@gmail.com>
+Date: Sat, 5 Dec 2026 10:59:47 -0500
+Subject: [PATCH 181/182] Run compilation-filter-hook before parsing errors
+
+* lisp/progmodes/compile.el (compilation-filter): Run
+`compilation-filter-hook' before calling
+`compilation--ensure-parse', and pass `(process-mark proc)'
+instead of `(point)'.  Otherwise hooks that delete text such as
+`ansi-color-compilation-filter' trigger
+`compilation--flush-parse' via `before-change-functions',
+causing the same lines to be re-parsed and counted twice in
+`compilation-mode-line-errors' (bug#82314).
+
+(cherry picked from commit 2bec27867ce8afe0e550145b7ad551f98999faf6)
+
+diff --git a/lisp/progmodes/compile.el b/lisp/progmodes/compile.el
+index 7016324..64f5325 100644
+--- a/lisp/progmodes/compile.el
++++ b/lisp/progmodes/compile.el
+@@ -2778,9 +2778,9 @@ and runs `compilation-filter-hook'."
+               (unless comint-inhibit-carriage-motion
+                 (comint-carriage-motion (process-mark proc) (point)))
+               (set-marker (process-mark proc) (point))
++              (run-hooks 'compilation-filter-hook)
+               ;; Update the number of errors in compilation-mode-line-errors
+-              (compilation--ensure-parse (point))
+-              (run-hooks 'compilation-filter-hook))
++              (compilation--ensure-parse (process-mark proc)))
+ 	  (goto-char pos)
+           (narrow-to-region min max)
+ 	  (set-marker pos nil)

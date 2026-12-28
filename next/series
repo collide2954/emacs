@@ -9,3 +9,8 @@
 0175-Batch-Tramp-script-definitions-with-their-first-invo.patch
 0176-Reuse-cached-file-attributes-in-tramp-skeleton-file-.patch
 0177-Do-without-lock-files-on-remote-machines-and-cache-f.patch
+0178-compile.el-Handle-GCC-16-nested-notes.patch
+0179-Support-Ansible-messages-in-compilation-mode.patch
+0180-Support-Ruff-in-compilation-mode.patch
+0181-Run-compilation-filter-hook-before-parsing-errors.patch
+0182-Allow-leading-spaces-for-rust-regexp-in-compilation-.patch
