@@ -10,3 +10,5 @@
 0110-Use-tree-sitter-for-each-language-with-an-installed-.patch
 0111-Reload-a-file-that-changes-on-the-disk-by-default.patch
 0112-Show-the-keys-that-can-follow-a-prefix-key-by-defaul.patch
+0113-Survive-a-descriptor-that-another-Lisp-thread-closes.patch
+0114-Open-Markdown-files-in-markdown-ts-mode-if-its-gramm.patch

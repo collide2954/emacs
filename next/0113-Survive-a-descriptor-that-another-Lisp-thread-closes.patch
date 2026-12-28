@@ -1,0 +1,107 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Brett Gilio <194427610+collide2954@users.noreply.github.com>
+Date: Mon, 28 Dec 2026 01:31:05 +0000
+Subject: [PATCH] Survive a descriptor that another Lisp thread closes
+
+
+diff --git a/src/process.c b/src/process.c
+index 56a78c2..1a3cb10 100644
+--- a/src/process.c
++++ b/src/process.c
+@@ -304,6 +304,11 @@ static void child_signal_read (int, void *);
+ static void child_signal_notify (void);
+ static void handle_deferred_child_signal (void);
+ 
++/* True once Lisp has started a thread, and SIGCHLD defers its work.  This
++   never becomes false again, so the handler need not know when the last
++   other thread is gone.  */
++static volatile sig_atomic_t child_signals_deferred;
++
+ /* Indexed by descriptor, gives the process (if any) for that descriptor.  */
+ static Lisp_Object chan_process[FD_SETSIZE];
+ static void wait_for_socket_fds (Lisp_Object, char const *);
+@@ -5351,6 +5356,8 @@ wait_reading_process_output (intmax_t time_limit, int nsecs, int read_kbd,
+   bool check_write;
+   int check_delay;
+   bool no_avail;
++  /* How many calls to select in a row found a closed descriptor.  */
++  int closed_descriptors = 0;
+   int xerrno;
+   Lisp_Object proc;
+   struct timespec timeout, end_time, timer_delay;
+@@ -5902,12 +5909,24 @@ wait_reading_process_output (intmax_t time_limit, int nsecs, int read_kbd,
+ 	    }
+ 	}
+ 
++      if (nfds >= 0)
++	closed_descriptors = 0;
++
+       if (nfds < 0)
+ 	{
+ 	  if (xerrno == EINTR)
+ 	    no_avail = 1;
+ 	  else if (xerrno == EBADF)
+-	    emacs_abort ();
++	    {
++	      /* While this thread did not hold the global lock, another
++		 Lisp thread can have closed a descriptor that is in the
++		 sets, for example when it deleted a process.  The next
++		 iteration computes the sets again, without it.  Stop only
++		 if this does not help, or if there is no other thread.  */
++	      if (!child_signals_deferred || ++closed_descriptors > 1000)
++		emacs_abort ();
++	      no_avail = 1;
++	    }
+ 	  else
+ 	    report_file_errno ("Failed select", Qnil, xerrno);
+ 	}
+@@ -7694,10 +7713,6 @@ bool glib_installs_sigchld_handler;
+    change them.  It then only sets child_signal_pending, and a thread
+    that holds the global lock calls handle_deferred_child_signal.  */
+ 
+-/* True if the handler defers its work.  This never becomes false again,
+-   so the handler need not know when the last other thread is gone.  */
+-static volatile sig_atomic_t child_signals_deferred;
+-
+ /* True if a SIGCHLD arrived whose work is still to be done.  */
+ static atomic_bool child_signal_pending;
+ 
+diff --git a/test/src/process-tests.el b/test/src/process-tests.el
+index 6bcfe2d..606972a 100644
+--- a/test/src/process-tests.el
++++ b/test/src/process-tests.el
+@@ -1154,6 +1154,34 @@ Return nil if FILENAME doesn't exist."
+                      (mapcar (lambda (i) (list i i (format "%d\n" i)))
+                              (number-sequence 0 19)))))))
+ 
++(ert-deftest process-tests/close-descriptor-while-waiting ()
++  "Emacs survives if one thread closes a descriptor that others wait for."
++  (skip-unless (fboundp 'make-thread))
++  (skip-when (eq system-type 'windows-nt))
++  (let ((cat (executable-find "cat"))
++        stop threads)
++    (skip-unless cat)
++    (unwind-protect
++        (with-timeout (60 (ert-fail "Test timed out"))
++          (dotimes (_ 6)
++            (push (make-thread
++                   (lambda ()
++                     (while (not stop) (accept-process-output nil 0.0005))))
++                  threads))
++          (dotimes (_ 100)
++            (let (processes)
++              (dotimes (_ 3)
++                (let ((process (make-process :name "test" :command (list cat)
++                                             :noquery t :connection-type 'pipe)))
++                  (set-process-thread process nil)
++                  (push process processes)))
++              (thread-yield)
++              (mapc #'delete-process processes)
++              (thread-yield))))
++      (setq stop t)
++      (mapc #'thread-join threads))
++    (should-not (thread-last-error))))
++
+ (ert-deftest process-tests/delete-process-with-thread ()
+   "Processes that Lisp deletes, and those without a process object, end."
+   (skip-unless (featurep 'threads))

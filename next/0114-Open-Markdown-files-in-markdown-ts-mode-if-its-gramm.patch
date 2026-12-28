@@ -1,0 +1,44 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Brett Gilio <194427610+collide2954@users.noreply.github.com>
+Date: Mon, 28 Dec 2026 01:32:40 +0000
+Subject: [PATCH] Open Markdown files in markdown-ts-mode if its grammars are
+ installed
+
+
+diff --git a/lisp/textmodes/markdown-ts-mode.el b/lisp/textmodes/markdown-ts-mode.el
+index bf10c37..3e2d799 100644
+--- a/lisp/textmodes/markdown-ts-mode.el
++++ b/lisp/textmodes/markdown-ts-mode.el
+@@ -5638,6 +5638,7 @@ If non-nil and `point' is in a table, enable
+          (remove-hook 'post-command-hook
+                       #'markdown-ts--enable-in-table-mode 'local))))
+ 
++;;;###autoload
+ (defun markdown-ts-mode-maybe ()
+   "Enable `markdown-ts-mode' when its grammars are available.
+ Also propose to install the grammars when `treesit-enabled-modes'
+@@ -5650,5 +5651,9 @@ is t or contains the mode name."
+       (markdown-ts-mode)
+     (text-mode)))
+ 
++;;;###autoload
++(when (boundp 'treesit-major-mode-remap-alist)
++  (add-to-list 'auto-mode-alist '("\\.md\\'" . markdown-ts-mode-maybe)))
++
+ (provide 'markdown-ts-mode)
+ ;;; markdown-ts-mode.el ends here
+diff --git a/test/misc/test-personal-defaults.el b/test/misc/test-personal-defaults.el
+index b3c6ec0..73dc55d 100644
+--- a/test/misc/test-personal-defaults.el
++++ b/test/misc/test-personal-defaults.el
+@@ -205,7 +205,9 @@
+                      ("a.rs" fundamental-mode rust-ts-mode rust)
+                      ("a.go" fundamental-mode go-ts-mode go)
+                      ("a.yaml" fundamental-mode yaml-ts-mode yaml)
+-                     ("a.ts" fundamental-mode typescript-ts-mode typescript)))
++                     ("a.ts" fundamental-mode typescript-ts-mode typescript)
++                     ("a.md" text-mode markdown-ts-mode markdown markdown-inline)
++                     ("a.qmd" fundamental-mode fundamental-mode)))
+       (ert-info (file :prefix "File: ")
+         (should (eq (personal-defaults--mode-of file)
+                     (if (seq-every-p #'treesit-language-available-p languages)
