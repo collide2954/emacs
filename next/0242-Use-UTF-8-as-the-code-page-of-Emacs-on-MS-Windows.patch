@@ -1,0 +1,419 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Brett Gilio <194427610+collide2954@users.noreply.github.com>
+Date: Mon, 28 Dec 2026 23:56:37 +0000
+Subject: [PATCH] Use UTF-8 as the code page of Emacs on MS-Windows
+
+Programs could not open files whose names the code page of the system
+cannot express, and Emacs read text in UTF-8 as Latin-1 by default.
+On Windows 10 1903 and later, a program can ask for UTF-8 in its
+manifest.  All calls that take names in the code page then accept names
+in any language: the arguments, the working directory and the
+environment of a program, and the command line of Emacs.
+
+* nt/emacs-x64.manifest, nt/emacs-x86.manifest: Ask for UTF-8.
+* nt/utf8.manifest, nt/utf8.rc: New files, for the other programs.
+* nt/Makefile.in (cmdproxy, utf8.res):
+* lib-src/Makefile.in (utf8.res):
+* configure.ac (NTLIB): Use them in cmdproxy and in the programs of
+lib-src.
+(distclean): Keep the new file.
+* src/w32.c (console_output_cp): New variable.
+(init_ntproc): In batch mode, make the console expect UTF-8.
+(term_ntproc): Restore the code page of the console.
+* lisp/international/mule-cmds.el (set-locale-environment): If UTF-8 is
+the code page of Emacs, prefer it, and then the code page of the system.
+Use the code page of Emacs if there is no console.
+* doc/emacs/msdos.texi (Windows Files):
+* doc/misc/efaq-w32.texi (UTF-8 encoding): Describe this.
+* test/misc/test-windows.el: Add tests.
+
+diff --git a/configure.ac b/configure.ac
+index cd5098d..ab69628 100644
+--- a/configure.ac
++++ b/configure.ac
+@@ -3098,7 +3098,7 @@ if test "${HAVE_W32}" = "yes"; then
+     CM_OBJ=
+     LIBS_ECLIENT="-lcomctl32"
+     LIB_WSOCK32="-lwsock32"
+-    NTLIB="ntlib.$ac_objext"
++    NTLIB="ntlib.$ac_objext utf8.res"
+     XARGS_LIMIT="-s 10000"
+   fi
+ fi
+diff --git a/doc/emacs/msdos.texi b/doc/emacs/msdos.texi
+index 10b70fc..954ebf3 100644
+--- a/doc/emacs/msdos.texi
++++ b/doc/emacs/msdos.texi
+@@ -316,6 +316,18 @@ with or without any file-name extension, will always resolve to those
+ character devices, in any directory.  Therefore, only use such file
+ names when you want to use the corresponding character device.
+ 
++@cindex non-ASCII file names, on MS-Windows
++@cindex UTF-8 as default encoding, on MS-Windows
++  File names can have characters of any language, also in the arguments
++and the working directory of a program that Emacs starts, and on the
++command line of @command{emacs} and @command{emacsclient}.  For that,
++Emacs uses UTF-8 as its code page.  Emacs then also prefers UTF-8 when
++it reads a file or the output of a program, and for new files.  Text in
++the code page of your system is still recognized.  All of this needs
++Windows 10 version 1903 or later, and a build of Emacs that uses the
++UCRT library.  In other cases, programs can only get names that the code
++page of your system can express.
++
+ @node ls in Lisp
+ @section Emulation of @code{ls} on MS-Windows
+ @cindex Dired, and MS-Windows/MS-DOS
+diff --git a/doc/misc/efaq-w32.texi b/doc/misc/efaq-w32.texi
+index 5901165..3433001 100644
+--- a/doc/misc/efaq-w32.texi
++++ b/doc/misc/efaq-w32.texi
+@@ -1198,6 +1198,12 @@ created files.
+ @cindex UTF-8 as default encoding on Windows
+ @cindex codepage 65001 support in Emacs
+ 
++Emacs itself already does so on Windows 10 version 1903 and later, if it
++was linked against the @samp{UCRT} library; you don't have to change any
++setting.  @xref{Windows Files,,, emacs, The GNU Emacs Manual}.  Other
++programs still use the codepage of the system.  To change that as well,
++use the setting below.
++
+ Recent versions of MS-Windows (Windows 10 since build 1803, and Windows
+ 11 or later versions) allow to use UTF-8 (a.k.a.@: ``codepage 65001'')
+ as the default system codepage.  As of this writing, this is still an
+@@ -1240,17 +1246,8 @@ otherwise subtle problems could happen when dealing with non-ASCII
+ characters and strings.)
+ 
+ If you have an Emacs linked against @samp{UCRT}, and you turned on the
+-UTF-8 support in Windows as described above, you can customize Emacs to
+-use UTF-8 as your default encoding, e.g., by adding
+-
+-@lisp
+- (prefer-coding-system 'utf-8)
+-@end lisp
+-
+-@noindent
+-to your init file, or by using the @samp{UTF-8} language environment
+-(@pxref{Language Environments,,, emacs, The GNU Emacs Manual}) in your
+-Emacs sessions.
++UTF-8 support in Windows as described above, Emacs uses UTF-8 as its
++default encoding on older versions of Windows 10, too.
+ 
+ Please be aware that, since this feature of Windows is still in beta,
+ there could be some subtle issues with it.  So we do not yet recommend
+diff --git a/lib-src/Makefile.in b/lib-src/Makefile.in
+index cbbdafa..7d8349a 100644
+--- a/lib-src/Makefile.in
++++ b/lib-src/Makefile.in
+@@ -468,6 +468,9 @@ update-game-score${EXEEXT}: ${srcdir}/update-game-score.c $(NTLIB) $(config_h)
+ 	  -DHAVE_SHARED_GAME_DIR="\"$(gamedir)\"" \
+ 	  $< $(NTLIB) $(LOADLIBES) -o $@
+ 
++utf8.res: $(NTINC)/../utf8.rc $(NTINC)/../utf8.manifest
++	$(AM_V_RC)$(WINDRES) -O coff --include-dir=$(NTINC)/.. -o $@ $<
++
+ emacsclient.res: ../nt/emacsclient.rc $(NTINC)/../icons/emacs.ico
+ 	$(AM_V_RC)$(WINDRES) -O coff --include-dir=$(NTINC)/.. -o $@ $<
+ 
+diff --git a/lisp/international/mule-cmds.el b/lisp/international/mule-cmds.el
+index 51803c7..2dcad9e 100644
+--- a/lisp/international/mule-cmds.el
++++ b/lisp/international/mule-cmds.el
+@@ -2619,6 +2619,8 @@ is returned.  Thus, for instance, if charset \"ISO8859-2\",
+ 
+ (declare-function w32-get-console-codepage "w32proc.c" ())
+ (declare-function w32-get-console-output-codepage "w32proc.c" ())
++(declare-function w32-get-locale-info "w32proc.c" (lcid &optional longform))
++(declare-function w32-get-default-locale-id "w32proc.c" (&optional userp))
+ 
+ (defun get-locale-names ()
+   "Return a list of locale names."
+@@ -2854,26 +2856,40 @@ See also `locale-charset-language-names', `locale-language-names',
+                (boundp 'w32-ansi-code-page))
+       (let* ((ansi-code-page-coding
+               (intern (format "cp%d" w32-ansi-code-page)))
++             ;; The code page of the console is 0 if there is no console.
++             (console-coding
++              (lambda (code-page)
++                (let ((coding (intern (format "cp%d" code-page))))
++                  (and noninteractive (coding-system-p coding) coding))))
+              (code-page-coding
+-              (if noninteractive
+-                  (intern (format "cp%d" (w32-get-console-codepage)))
+-                ansi-code-page-coding))
++              (or (funcall console-coding (w32-get-console-codepage))
++                  ansi-code-page-coding))
+              (output-coding
+-              (if noninteractive
+-                  (intern (format "cp%d" (w32-get-console-output-codepage)))
+-                code-page-coding))
++              (or (funcall console-coding (w32-get-console-output-codepage))
++                  code-page-coding))
+              (multibyte-code-page-coding
+               (or (and (boundp 'w32-multibyte-code-page)
+                        (not (zerop w32-multibyte-code-page))
+                        (intern (format "cp%d" w32-multibyte-code-page)))
+                   code-page-coding))
++             (utf-8 (eq w32-ansi-code-page 65001))
+              (locale-coding
+-              (if noninteractive
++              (if (and noninteractive (not utf-8))
+                   code-page-coding
+                 multibyte-code-page-coding)))
++        ;; If Emacs runs with UTF-8 as its code page, prefer UTF-8 also in
++        ;; files and in the output of programs.  Next comes the code page
++        ;; of the system, since older files and programs use that.
++        (when (and utf-8 (not frame))
++          (let ((system-coding
++                 (intern (format "cp%s" (w32-get-locale-info
++                                         (w32-get-default-locale-id)
++                                         #x1004))))) ; LOCALE_IDEFAULTANSICODEPAGE
++            (when (coding-system-p system-coding)
++              (prefer-coding-system system-coding)))
++          (prefer-coding-system 'utf-8-dos))
+ 	(when (and (coding-system-p code-page-coding)
+                    (coding-system-p locale-coding))
+-          (or output-coding (setq output-coding code-page-coding))
+ 	  (unless frame (setq locale-coding-system locale-coding))
+ 	  (set-keyboard-coding-system code-page-coding frame)
+ 	  (set-terminal-coding-system output-coding frame inhibit-refresh)
+diff --git a/nt/Makefile.in b/nt/Makefile.in
+index 63b5fa3..3b20e47 100644
+--- a/nt/Makefile.in
++++ b/nt/Makefile.in
+@@ -199,7 +199,7 @@ clean: mostlyclean
+ 	-rm -f ${EXE_FILES}
+ 
+ distclean: clean
+-	-rm -f TAGS Makefile *.rc
++	-rm -f TAGS Makefile emacs.rc emacsclient.rc
+ 
+ bootstrap-clean maintainer-clean: distclean
+ 	true
+@@ -228,8 +228,11 @@ addpm${EXEEXT}: ${srcdir}/addpm.c ../src/epaths.h
+ ddeclient${EXEEXT}: ${srcdir}/ddeclient.c
+ 	$(AM_V_CCLD)$(CC) ${ALL_CFLAGS} $< -o $@
+ 
+-cmdproxy${EXEEXT}: ${srcdir}/cmdproxy.c
+-	$(AM_V_CCLD)$(CC) ${ALL_CFLAGS} $< -o $@
++cmdproxy${EXEEXT}: ${srcdir}/cmdproxy.c utf8.res
++	$(AM_V_CCLD)$(CC) ${ALL_CFLAGS} $^ -o $@
++
++utf8.res: ${srcdir}/utf8.rc ${srcdir}/utf8.manifest
++	$(AM_V_RC)${WINDRES} -I ${srcdir} -O coff -o $@ $<
+ 
+ runemacs${EXEEXT}: ${srcdir}/runemacs.c $(EMACSRES)
+ 	$(AM_V_CCLD)$(CC) ${ALL_CFLAGS} $^ -mwindows -o $@
+diff --git a/nt/emacs-x64.manifest b/nt/emacs-x64.manifest
+index bd55a82..558c814 100644
+--- a/nt/emacs-x64.manifest
++++ b/nt/emacs-x64.manifest
+@@ -35,6 +35,8 @@
+   <asmv3:application>
+     <asmv3:windowsSettings xmlns="http://schemas.microsoft.com/SMI/2005/WindowsSettings">
+       <dpiAware>true</dpiAware>
++      <!-- Use UTF-8 for text in system calls: Windows 10 1903 and later -->
++      <activeCodePage xmlns="http://schemas.microsoft.com/SMI/2019/WindowsSettings">UTF-8</activeCodePage>
+     </asmv3:windowsSettings>
+   </asmv3:application>
+ </assembly>
+diff --git a/nt/emacs-x86.manifest b/nt/emacs-x86.manifest
+index 5e0a892..5bbfe3a 100644
+--- a/nt/emacs-x86.manifest
++++ b/nt/emacs-x86.manifest
+@@ -35,6 +35,8 @@
+   <asmv3:application>
+     <asmv3:windowsSettings xmlns="http://schemas.microsoft.com/SMI/2005/WindowsSettings">
+       <dpiAware>true</dpiAware>
++      <!-- Use UTF-8 for text in system calls: Windows 10 1903 and later -->
++      <activeCodePage xmlns="http://schemas.microsoft.com/SMI/2019/WindowsSettings">UTF-8</activeCodePage>
+     </asmv3:windowsSettings>
+   </asmv3:application>
+ </assembly>
+diff --git a/nt/utf8.manifest b/nt/utf8.manifest
+new file mode 100644
+index 0000000..5ac11c6
+--- /dev/null
++++ b/nt/utf8.manifest
+@@ -0,0 +1,11 @@
++<?xml version="1.0" encoding="UTF-8" standalone="yes"?>
++<assembly xmlns="urn:schemas-microsoft-com:asm.v1" manifestVersion="1.0">
++  <assemblyIdentity version="1.0.0.0" name="emacs.utility" type="win32"/>
++  <description>Programs that Emacs runs, or that run Emacs</description>
++  <application xmlns="urn:schemas-microsoft-com:asm.v3">
++    <windowsSettings>
++      <!-- Use UTF-8 for text in system calls: Windows 10 1903 and later -->
++      <activeCodePage xmlns="http://schemas.microsoft.com/SMI/2019/WindowsSettings">UTF-8</activeCodePage>
++    </windowsSettings>
++  </application>
++</assembly>
+diff --git a/nt/utf8.rc b/nt/utf8.rc
+new file mode 100644
+index 0000000..d6e2123
+--- /dev/null
++++ b/nt/utf8.rc
+@@ -0,0 +1 @@
++1 24 "utf8.manifest"
+diff --git a/src/w32.c b/src/w32.c
+index ed77ee7..a901b50 100644
+--- a/src/w32.c
++++ b/src/w32.c
+@@ -1629,6 +1629,11 @@ w32_valid_pointer_p (void *p, int size)
+      names from UTF-8 to UTF-16 or ANSI codepage, or going through
+      some shadowing function defined here.
+ 
++   On Windows 10 1903 and later, the manifest of Emacs makes UTF-8 its
++   ANSI codepage.  All the limitations below that are due to this
++   codepage exist only on older systems, and in a build that doesn't use
++   the UCRT library.
++
+    . Environment variables stored in Vprocess_environment are encoded
+      in the ANSI codepage, so if getenv/egetenv is used for a variable
+      whose value is a file name or a list of directories, it needs to
+@@ -1654,10 +1659,7 @@ w32_valid_pointer_p (void *p, int size)
+      encoding is not known in advance (it doesn't have to be the
+      current ANSI codepage), so w32proc.c functions cannot re-encode
+      them in UTF-16.  This should be fixed, but will also require
+-     changes in cmdproxy.  The current limitation is not terribly bad
+-     anyway, since very few, if any, Windows console programs that are
+-     likely to be invoked by Emacs support UTF-16 encoded command
+-     lines.
++     changes in cmdproxy.
+ 
+    . For similar reasons, server.el and emacsclient are also limited
+      to the current ANSI codepage for now.
+@@ -10541,11 +10543,17 @@ check_windows_init_file (void)
+ 
+ /* from w32fns.c  */
+ extern void remove_w32_kbdhook (void);
++/* The codepage of the console when Emacs started, if we changed it.  */
++static UINT console_output_cp;
++
+ void
+ term_ntproc (int ignored)
+ {
+   (void)ignored;
+ 
++  if (console_output_cp)
++    SetConsoleOutputCP (console_output_cp);
++
+   remove_w32_kbdhook ();
+ 
+   term_timers ();
+@@ -10664,6 +10672,16 @@ init_ntproc (int dumping)
+     }
+   init_timers ();
+ 
++  /* Batch mode prints in the codepage of this process.  If that is
++     UTF-8, make the console expect it, until Emacs exits.  */
++  console_output_cp = 0;
++  if (noninteractive && GetACP () == CP_UTF8)
++    {
++      console_output_cp = GetConsoleOutputCP ();
++      if (console_output_cp)
++	SetConsoleOutputCP (CP_UTF8);
++    }
++
+   /* determine which drives are fixed, for GetCachedVolumeInformation */
+   {
+     /* GetDriveType must have trailing backslash. */
+diff --git a/test/misc/test-windows.el b/test/misc/test-windows.el
+index 82a4d7e..b91d40c 100644
+--- a/test/misc/test-windows.el
++++ b/test/misc/test-windows.el
+@@ -1,4 +1,4 @@
+-;;; test-windows.el --- Tests for the changes to MS-Windows  -*- lexical-binding: t; -*-
++;;; test-windows.el --- Tests for the changes to MS-Windows  -*- lexical-binding: t; coding: utf-8 -*-
+ 
+ ;; Copyright (C) 2026 Brett Gilio
+ 
+@@ -18,6 +18,7 @@
+ ;;; Code:
+ 
+ (require 'ert)
++(require 'ert-x)
+ 
+ (ert-deftest test-windows-image-libraries ()
+   "Emacs finds the library for each type of image that it was built for."
+@@ -27,6 +28,82 @@
+       (ert-info ((format "Type: %s" type))
+         (should (init-image-library type))))))
+ 
++;; The names in these tests are Latin, Cyrillic, Japanese and an emoji.
++;; No code page of Windows other than UTF-8 has all of them.
++(defvar test-windows-names '("plain" "é" "Привет" "日本" "😀"))
++
++(defun test-windows-utf-8-p ()
++  "Return non-nil if UTF-8 is the code page of this Emacs."
++  (and (eq system-type 'windows-nt) (eq w32-ansi-code-page 65001)))
++
++(defvar test-windows-shell
++  (or (executable-find "cmdproxy")
++      (expand-file-name "../nt/cmdproxy.exe" invocation-directory))
++  "The shell of Emacs on MS-Windows, installed or in the build tree.")
++
++(defun test-windows-call (program &rest args)
++  "Return what PROGRAM prints if it is called with ARGS."
++  (with-temp-buffer
++    (should (eq 0 (apply #'call-process program nil t nil args)))
++    (string-trim (buffer-string))))
++
++(ert-deftest test-windows-code-page ()
++  "Emacs uses UTF-8 as its code page.
++This needs Windows 10 1903 and the UCRT library, as in our build."
++  (skip-unless (eq system-type 'windows-nt))
++  (should (eq w32-ansi-code-page 65001)))
++
++(ert-deftest test-windows-names-reach-programs ()
++  "Programs can open files with names in any language."
++  (skip-unless (test-windows-utf-8-p))
++  (ert-with-temp-directory dir
++    (dolist (name test-windows-names)
++      (ert-info ((format "Name: %s" name))
++        (let* ((default-directory
++                (file-name-as-directory (expand-file-name name dir)))
++               (file (expand-file-name (concat name ".txt"))))
++          (make-directory default-directory)
++          (with-temp-file file (insert "Text of " name))
++          ;; In an argument, and in the working directory of the program
++          (dolist (arg (list (string-replace "/" "\\" file)
++                             (file-name-nondirectory file)))
++            (should (equal (test-windows-call test-windows-shell "/c"
++                                              (concat "type \"" arg "\""))
++                           (concat "Text of " name)))))))))
++
++(ert-deftest test-windows-names-in-environment ()
++  "Environment variables keep text in any language."
++  (skip-unless (test-windows-utf-8-p))
++  (dolist (name test-windows-names)
++    (let ((process-environment
++           (cons (concat "TEST_WINDOWS=" name) process-environment)))
++      (should (equal (getenv "TEST_WINDOWS") name))
++      (should (equal (test-windows-call
++                      (expand-file-name invocation-name invocation-directory)
++                      "-Q" "--batch" "--eval"
++                      "(princ (getenv \"TEST_WINDOWS\"))")
++                     name)))))
++
++(ert-deftest test-windows-names-on-the-command-line ()
++  "Emacs understands file names in any language on its command line."
++  (skip-unless (test-windows-utf-8-p))
++  (dolist (name test-windows-names)
++    (should (equal (test-windows-call
++                    (expand-file-name invocation-name invocation-directory)
++                    "-Q" "--batch" "--eval"
++                    "(princ (pop command-line-args-left))" name)
++                   name))))
++
++(ert-deftest test-windows-prefers-utf-8 ()
++  "Text in UTF-8 is recognized, and so is text in the code page of the system."
++  (skip-unless (test-windows-utf-8-p))
++  (should (equal (decode-coding-string "caf\303\251" 'undecided) "café"))
++  (should (eq (coding-system-base (default-value 'buffer-file-coding-system))
++              'utf-8))
++  (when (equal (w32-get-locale-info (w32-get-default-locale-id) #x1004) "1252")
++    (should (equal (decode-coding-string "\223caf\351\224" 'undecided)
++                   "“café”"))))
++
+ (provide 'test-windows)
+ 
+ ;;; test-windows.el ends here

@@ -10,3 +10,4 @@
 0239-Fix-scroll_run_hook-on-several-platforms.patch
 0240-Don-t-assume-emacs-is-in-the-path-on-MS-Windows.patch
 0241-Find-the-present-TIFF-library-on-MS-Windows.patch
+0242-Use-UTF-8-as-the-code-page-of-Emacs-on-MS-Windows.patch
