@@ -88,10 +88,11 @@ test "$(wc -l <etc/PATCHES)" -eq %{patch_count}
 %make_build
 # Compile the C code twice more. The first of these programs records which parts are busy during the
 # work in train.el, and the second is optimized for that. The Lisp files stay as they are.
+# The Makefile above src tells Emacs where the native Lisp files go, so do not call the one in src.
 echo 'Tuning the C code'
 tune() {
     find src -name '*.o' -delete
-    %{__make} %{?_smp_mflags} -C src CFLAGS="$(sed -n 's/^CFLAGS = //p' src/Makefile) $*"
+    %{__make} %{?_smp_mflags} src CFLAGS="$(sed -n 's/^CFLAGS = //p' src/Makefile) $*"
 }
 tune -fprofile-generate -fprofile-update=prefer-atomic
 find src -name '*.gcda' -delete
@@ -106,6 +107,11 @@ rm -f %{buildroot}%{_infodir}/dir
 find %{buildroot}%{native_lisp} -name '*.eln' -exec chmod 644 {} + -exec touch {} +
 
 %check
+# Start the installed Emacs. It stops at once when it does not find its native Lisp files.
+HOME=$(mktemp -d) EMACSDATA=%{buildroot}%{_datadir}/emacs/%{version}/etc \
+    EMACSLOADPATH=%{buildroot}%{_datadir}/emacs/%{version}/lisp \
+    %{buildroot}%{_bindir}/emacs --dump-file="$(echo %{buildroot}%{_libexecdir}/emacs/%{version}/*/emacs-*.pdmp)" \
+    -Q --batch --eval "(kill-emacs (if (native-comp-function-p (symbol-function 'forward-sexp)) 0 1))"
 desktop-file-validate %{buildroot}%{_datadir}/applications/*.desktop
 appstream-util validate-relax --nonet %{buildroot}%{_metainfodir}/emacs.metainfo.xml
 
