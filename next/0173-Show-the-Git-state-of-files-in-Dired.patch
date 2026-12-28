@@ -1,0 +1,517 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Brett Gilio <194427610+collide2954@users.noreply.github.com>
+Date: Mon, 28 Dec 2026 07:06:10 +0000
+Subject: [PATCH 173/173] Show the Git state of files in Dired
+
+A word after the name says that a file is changed, new or in conflict, and
+the names of ignored files are gray.  git status runs in the background.
+
+* lisp/dired-git.el: New file.
+* lisp/dired.el (dired-git-state): New option, on by default.
+(dired-mode): Obey it.
+* doc/emacs/dired.texi (Misc Dired Features): Describe it.
+* test/lisp/dired-git-tests.el: New file.
+
+diff --git a/doc/emacs/dired.texi b/doc/emacs/dired.texi
+index fc94508..4c0c592 100644
+--- a/doc/emacs/dired.texi
++++ b/doc/emacs/dired.texi
+@@ -1876,6 +1876,18 @@ rotation is lossless, and uses an external utility called
+ @node Misc Dired Features
+ @section Other Dired Features
+ 
++@cindex Git state of files in Dired
++@vindex dired-git-state
++@findex dired-git-refresh
++  In a local directory of a Git repository, Dired shows a word after the
++name of each file that is not the same as in the last commit:
++@samp{changed}, @samp{new} or @samp{conflict}.  A directory is
++@samp{changed} if a file in it is.  The names of files that Git ignores
++are gray.  Dired reads these states again when you select its window,
++when you save a file in the directory, and when Emacs gets the focus.
++To read them at another time, type @kbd{M-x dired-git-refresh}.  To turn
++this off, change the variable @code{dired-git-state} to @code{nil}.
++
+ @vindex dired-free-space
+   By default, Dired displays the available space on the directory's
+ disk on the first line of that directory's listing, following the
+diff --git a/lisp/dired-git.el b/lisp/dired-git.el
+new file mode 100644
+index 0000000..f6edb7a
+--- /dev/null
++++ b/lisp/dired-git.el
+@@ -0,0 +1,277 @@
++;;; dired-git.el --- the Git state of files in Dired  -*- lexical-binding: t; -*-
++
++;; Copyright (C) 2026 Brett Gilio
++
++;; This program is free software: you can redistribute it and/or modify
++;; it under the terms of the GNU General Public License as published by
++;; the Free Software Foundation, either version 3 of the License, or
++;; (at your option) any later version.
++
++;; This program is distributed in the hope that it will be useful,
++;; but WITHOUT ANY WARRANTY; without even the implied warranty of
++;; MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE.  See the
++;; GNU General Public License for more details.
++
++;; You should have received a copy of the GNU General Public License
++;; along with this program.  If not, see <https://www.gnu.org/licenses/>.
++
++;;; Commentary:
++
++;; In a folder of a Git repository, Dired shows a word after the name of
++;; each file that is changed, new or in conflict, and grays out the names
++;; that Git ignores.  A folder counts as changed if a file in it is.
++;;
++;; `git status' runs in the background, so that the listing does not wait
++;; for it.  The states are read again with the listing, when a Dired window
++;; is selected, when a file in the folder is saved, and when Emacs gets the
++;; focus.
++
++;;; Code:
++
++(eval-when-compile (require 'cl-lib))
++(require 'dired)
++
++(defvar vc-git-program)
++
++(defface dired-git-changed '((t :inherit warning :weight normal))
++  "Face for the word after the name of a changed file."
++  :group 'dired-faces)
++
++(defface dired-git-new '((t :inherit success :weight normal))
++  "Face for the word after the name of a new file."
++  :group 'dired-faces)
++
++(defface dired-git-conflict '((t :inherit error))
++  "Face for the word after the name of a file with a merge conflict."
++  :group 'dired-faces)
++
++(defface dired-git-ignored '((t :inherit shadow))
++  "Face for the name of a file that Git ignores."
++  :group 'dired-faces)
++
++(defvar-local dired-git--process nil
++  "The running `git status' for this buffer.")
++
++(defvar-local dired-git--again nil
++  "Non-nil means to run `git status' again after `dired-git--process'.")
++
++(defvar-local dired-git--output nil
++  "The last output of `git status' for this buffer.")
++
++(defvar-local dired-git--states nil
++  "Hash table from the true names of files to their states.
++A state is one of the symbols `changed', `new', `conflict' and `ignored'.
++A folder has the state `new' or `ignored' only if all of it is.")
++
++(defun dired-git--root (directory)
++  "Return the root of the Git repository of DIRECTORY, or nil."
++  (and (not (file-remote-p directory))
++       (locate-dominating-file (file-truename directory) ".git")))
++
++(defun dired-git--parse (output root)
++  "Return a hash table of the states in OUTPUT.
++OUTPUT is from `git status --porcelain -z' in the repository at ROOT."
++  (let ((states (make-hash-table :test #'equal))
++        (entries (split-string output "\0" t)))
++    (while entries
++      (let* ((entry (pop entries))
++             (code (substring entry 0 2))
++             (file (directory-file-name (concat root (substring entry 3))))
++             (state (cond ((equal code "!!") 'ignored)
++                          ((or (member code '("AA" "DD"))
++                               (string-search "U" code))
++                           'conflict)
++                          ((memq (aref code 0) '(?? ?A)) 'new)
++                          (t 'changed))))
++        ;; The next entry is the old name of a renamed or copied file.
++        (when (string-match-p "[RC]" code)
++          (pop entries))
++        (puthash file state states)
++        (unless (eq state 'ignored)
++          (let ((folder-state (if (eq state 'conflict) 'conflict 'changed)))
++            (while (and (setq file (directory-file-name (file-name-directory file)))
++                        (length> file (length (directory-file-name root)))
++                        (not (memq (gethash file states)
++                                   (list folder-state 'conflict))))
++              (puthash file folder-state states))))))
++    states))
++
++(defun dired-git--folder-state (folder root)
++  "Return `new' or `ignored' if all of FOLDER in ROOT is, else nil."
++  (let ((state nil))
++    (while (and (not state) (length> folder (length root)))
++      (setq folder (directory-file-name folder)
++            state (car (memq (gethash folder dired-git--states) '(new ignored)))
++            folder (file-name-directory folder)))
++    state))
++
++(defun dired-git--show-state (beg end state)
++  "Show STATE for the file whose name is between BEG and END."
++  (put-text-property beg end 'dired-git state)
++  (unless (eq state 'ignored)
++    (let ((overlay (make-overlay beg (save-excursion (goto-char end) (pos-eol)))))
++      (overlay-put overlay 'dired-git t)
++      (overlay-put overlay 'evaporate t)
++      (overlay-put overlay 'after-string
++                   ;; The property shows the cursor before the word.
++                   (concat (propertize " " 'cursor t) " "
++                           (propertize (symbol-name state) 'face
++                                       (pcase state
++                                         ('changed 'dired-git-changed)
++                                         ('new 'dired-git-new)
++                                         ('conflict 'dired-git-conflict))))))))
++
++(defun dired-git--show ()
++  "Show the states in `dired-git--states' in this buffer."
++  (save-excursion
++    (save-restriction
++      (widen)
++      (with-silent-modifications
++        (remove-overlays (point-min) (point-max) 'dired-git t)
++        (remove-text-properties (point-min) (point-max) '(dired-git nil))
++        (when (and dired-git--states (> (hash-table-count dired-git--states) 0))
++          (pcase-dolist (`(,directory . ,start) dired-subdir-alist)
++            (when-let* ((root (dired-git--root directory)))
++              (let* ((folder (file-name-as-directory (file-truename directory)))
++                     (all (dired-git--folder-state folder root))
++                     (limit (progn (goto-char start) (dired-subdir-max)))
++                     (beg start))
++                (while (< (setq beg (next-single-property-change
++                                     beg 'dired-filename nil limit))
++                          limit)
++                  (when (get-text-property beg 'dired-filename)
++                    (let* ((end (next-single-property-change
++                                 beg 'dired-filename nil limit))
++                           (name (buffer-substring-no-properties beg end)))
++                      ;; Dired shows some characters in another form.
++                      (when (string-search "\\" name)
++                        (goto-char beg)
++                        (setq name (or (dired-get-filename 'no-dir t) name)))
++                      (when-let* (((not (member name '("." ".."))))
++                                  (state (or all (gethash (concat folder name)
++                                                          dired-git--states))))
++                        (dired-git--show-state beg end state))
++                      (setq beg end)))))))))
++      (font-lock-flush))))
++
++(defun dired-git--match-ignored (limit)
++  "Find the name of an ignored file before LIMIT, for Font Lock.
++Pass over files with a mark, whose names have the face of the mark."
++  (let ((found nil))
++    (while (and (not found) (< (point) limit))
++      (let* ((beg (if (get-text-property (point) 'dired-git)
++                      (point)
++                    (next-single-property-change (point) 'dired-git nil limit)))
++             (end (next-single-property-change beg 'dired-git nil limit)))
++        (goto-char beg)
++        (when (and (< beg limit)
++                   (eq (get-text-property beg 'dired-git) 'ignored)
++                   (eq (char-after (pos-bol)) ?\s))
++          (set-match-data (list beg end))
++          (setq found t))
++        (goto-char (max end (min limit (1+ beg))))))
++    found))
++
++(defun dired-git--sentinel (process _event)
++  "Show the states that PROCESS found."
++  (unless (process-live-p process)
++    (let ((output (and (eq (process-status process) 'exit)
++                       (zerop (process-exit-status process))
++                       (with-current-buffer (process-buffer process)
++                         (buffer-string))))
++          (buffer (process-get process 'dired-git-buffer)))
++      (kill-buffer (process-buffer process))
++      (when (buffer-live-p buffer)
++        (with-current-buffer buffer
++          (when (eq process dired-git--process)
++            (setq dired-git--process nil)
++            (dired-git--accept output (process-get process 'dired-git-root))
++            (when dired-git--again
++              (dired-git-refresh))))))))
++
++(defun dired-git--accept (output root)
++  "Show the states in OUTPUT of `git status' in ROOT, if they are not shown yet."
++  (unless (equal output dired-git--output)
++    (setq dired-git--output output
++          dired-git--states (and output (dired-git--parse output root)))
++    ;; Not in Wdired.
++    (when (derived-mode-p 'dired-mode)
++      (dired-git--show))))
++
++(defun dired-git-refresh ()
++  "Read the Git state of the files in this Dired buffer again."
++  (interactive nil dired-mode)
++  (setq dired-git--again nil)
++  (if (process-live-p dired-git--process)
++      (setq dired-git--again t)
++    (require 'vc-git)
++    (let ((root (dired-git--root default-directory))
++          (program (executable-find vc-git-program)))
++      (if (not (and root program))
++          (dired-git--accept nil nil)
++        (setq dired-git--process
++              (make-process
++               :name "dired-git"
++               :buffer (generate-new-buffer " *dired-git*" t)
++               :connection-type 'pipe
++               :noquery t
++               :coding (or file-name-coding-system default-file-name-coding-system
++                           'utf-8)
++               :sentinel #'dired-git--sentinel
++               ;; Neither write to the index nor start a program that the
++               ;; repository names as its monitor.
++               :command (list "sh" "-c" "exec \"$0\" \"$@\" 2>/dev/null" program
++                              "--no-optional-locks" "-c" "core.fsmonitor=false"
++                              "status" "--porcelain" "-z" "--ignored"
++                              "--untracked-files=normal"
++                              "--ignore-submodules=dirty" "--" ".")))
++        (process-put dired-git--process 'dired-git-buffer (current-buffer))
++        (process-put dired-git--process 'dired-git-root root)))))
++
++(defun dired-git--after-readin ()
++  "Show the known states in the new listing, then read them again."
++  (dired-git--show)
++  (dired-git-refresh))
++
++(defun dired-git--window-selected (window)
++  "Read the states again if WINDOW is now selected."
++  (when (eq window (selected-window))
++    (with-current-buffer (window-buffer window)
++      (when (derived-mode-p 'dired-mode)
++        (dired-git-refresh)))))
++
++(defun dired-git--refresh-visible (&optional file)
++  "Read the states again in each visible Dired buffer.
++With FILE, only in those whose folder has FILE in it."
++  (let ((buffers nil))
++    (dolist (window (window-list-1 nil 'no-minibuf 'visible))
++      (cl-pushnew (window-buffer window) buffers))
++    (dolist (buffer buffers)
++      (with-current-buffer buffer
++        (when (and (derived-mode-p 'dired-mode)
++                   (not (file-remote-p default-directory))
++                   (or (not file) (file-in-directory-p file default-directory)))
++          (dired-git-refresh))))))
++
++(defun dired-git--after-save ()
++  "Read the states again where the saved file is listed."
++  (when (and buffer-file-name (not (file-remote-p buffer-file-name)))
++    (dired-git--refresh-visible buffer-file-name)))
++
++(defun dired-git--after-focus-change ()
++  "Read the states again when a frame gets the focus."
++  (when (frame-focus-state)
++    (dired-git--refresh-visible)))
++
++;;;###autoload
++(defun dired-git-setup ()
++  "Show the Git state of files in this Dired buffer."
++  (add-hook 'dired-after-readin-hook #'dired-git--after-readin nil t)
++  (add-hook 'window-selection-change-functions #'dired-git--window-selected nil t)
++  (add-hook 'after-save-hook #'dired-git--after-save)
++  (add-function :after after-focus-change-function #'dired-git--after-focus-change)
++  (font-lock-add-keywords nil '((dired-git--match-ignored 0 'dired-git-ignored t)) t))
++
++(provide 'dired-git)
++
++;;; dired-git.el ends here
+diff --git a/lisp/dired.el b/lisp/dired.el
+index 31205c6..c482a77 100644
+--- a/lisp/dired.el
++++ b/lisp/dired.el
+@@ -44,6 +44,8 @@
+ 
+ ;;; Customizable variables
+ 
++(autoload 'dired-git-setup "dired-git")
++
+ (defgroup dired nil
+   "Directory editing."
+   :link '(custom-manual "(emacs)Dired")
+@@ -435,6 +437,15 @@ is anywhere on its Dired line, except the beginning of the line."
+   :group 'dired
+   :version "28.1")
+ 
++(defcustom dired-git-state t
++  "If non-nil, show the Git state of files in a Dired buffer.
++A word after the name says that a file is changed, new, or in conflict,
++and the names of files that Git ignores are gray.  A folder counts as
++changed if a file in it is.  This works for local folders."
++  :type 'boolean
++  :group 'dired
++  :version "31.1")
++
+ (defcustom dired-kill-when-opening-new-dired-buffer t
+   "If non-nil, kill the current buffer when selecting a new directory.
+ A buffer with marked or flagged files is kept."
+@@ -2950,6 +2961,8 @@ Keybindings:
+   (add-hook 'context-menu-functions 'dired-context-menu 5 t)
+   (when dired-auto-toggle-b-switch
+     (add-hook 'post-command-hook #'dired--toggle-b-switch nil t))
++  (when (and dired-git-state (not noninteractive))
++    (dired-git-setup))
+   (run-mode-hooks 'dired-mode-hook))
+ 
+ 
+diff --git a/test/lisp/dired-git-tests.el b/test/lisp/dired-git-tests.el
+new file mode 100644
+index 0000000..545cd0d
+--- /dev/null
++++ b/test/lisp/dired-git-tests.el
+@@ -0,0 +1,153 @@
++;;; dired-git-tests.el --- tests for dired-git.el  -*- lexical-binding: t; -*-
++
++;; Copyright (C) 2026 Brett Gilio
++
++;; This program is free software: you can redistribute it and/or modify
++;; it under the terms of the GNU General Public License as published by
++;; the Free Software Foundation, either version 3 of the License, or
++;; (at your option) any later version.
++
++;; This program is distributed in the hope that it will be useful,
++;; but WITHOUT ANY WARRANTY; without even the implied warranty of
++;; MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE.  See the
++;; GNU General Public License for more details.
++
++;; You should have received a copy of the GNU General Public License
++;; along with this program.  If not, see <https://www.gnu.org/licenses/>.
++
++;;; Code:
++
++(require 'ert)
++(require 'ert-x)
++(require 'dired-git)
++
++(defun dired-git-tests--git (&rest arguments)
++  "Run Git with ARGUMENTS in `default-directory'."
++  (let ((process-environment
++         (append '("GIT_AUTHOR_NAME=A" "GIT_AUTHOR_EMAIL=a@example.org"
++                   "GIT_COMMITTER_NAME=A" "GIT_COMMITTER_EMAIL=a@example.org"
++                   "GIT_CONFIG_GLOBAL=/dev/null" "GIT_CONFIG_NOSYSTEM=1")
++                 process-environment)))
++    (apply #'call-process "git" nil nil nil arguments)))
++
++(defun dired-git-tests--write (file &optional text)
++  "Write TEXT to FILE, and make its folder."
++  (make-directory (file-name-directory (expand-file-name file)) t)
++  ;; Different texts, so that Git finds the right old name of a renamed file.
++  (write-region (or text (concat file "\n")) nil file nil 'silent))
++
++(defmacro dired-git-tests--with-repository (&rest body)
++  "Run BODY in a new Git repository with files in each state."
++  (declare (indent 0) (debug t))
++  `(ert-with-temp-directory default-directory
++     (skip-unless (executable-find "git"))
++     (dired-git-tests--git "init" "--quiet" "--initial-branch=main")
++     (dolist (file '("same" "edited" "old name" "a\\b" "äö" "in/deep/edited"
++                     "quiet/same" "both"))
++       (dired-git-tests--write file))
++     (dired-git-tests--write ".gitignore" "*.o\nbuild/\n")
++     (dired-git-tests--git "add" ".")
++     (dired-git-tests--git "commit" "--quiet" "--message=1")
++     (dolist (file '("edited" "a\\b" "äö" "in/deep/edited"))
++       (dired-git-tests--write file "two\n"))
++     (dired-git-tests--git "mv" "old name" "new name")
++     (dired-git-tests--write "added")
++     (dired-git-tests--git "add" "added")
++     (dolist (file '("unknown" "x.o" "build/out" "quiet/y.o" "fresh/a/b"))
++       (dired-git-tests--write file))
++     ,@body))
++
++(defun dired-git-tests--states (directory)
++  "Return an alist of the files and the states that Dired shows in DIRECTORY."
++  (with-current-buffer (dired-noselect directory)
++    (unwind-protect
++        (let ((states nil))
++          (dired-git-setup)
++          (dired-git-refresh)
++          (with-timeout (20 (error "Git does not end"))
++            (while dired-git--process
++              (accept-process-output nil 0.05)))
++          (font-lock-ensure)
++          (goto-char (point-min))
++          (while (not (eobp))
++            (when-let* ((name (dired-get-filename 'no-dir t))
++                        (beg (save-excursion (dired-move-to-filename)))
++                        (state (get-text-property beg 'dired-git)))
++              (let ((word (seq-some (lambda (o) (overlay-get o 'after-string))
++                                    (overlays-at beg)))
++                    (faces (ensure-list (get-text-property beg 'face))))
++                (should (equal (and word (string-trim word))
++                               (and (not (eq state 'ignored)) (symbol-name state))))
++                (should (eq (and (memq 'dired-git-ignored faces) t)
++                            (eq state 'ignored))))
++              (push (cons name state) states))
++            (forward-line 1))
++          (sort states))
++      (set-buffer-modified-p nil)
++      (kill-buffer))))
++
++(ert-deftest dired-git-states ()
++  "Each file has its state, and a folder has the state of the files in it."
++  (dired-git-tests--with-repository
++    (should (equal (dired-git-tests--states default-directory)
++                   (sort (copy-sequence
++                          '(("a\\b" . changed) ("added" . new) ("build" . ignored)
++                            ("edited" . changed) ("fresh" . new) ("in" . changed)
++                            ("new name" . changed) ("unknown" . new)
++                            ("x.o" . ignored) ("äö" . changed))))))
++    (should (equal (dired-git-tests--states "in/") '(("deep" . changed))))
++    (should (equal (dired-git-tests--states "quiet/") '(("y.o" . ignored))))
++    ;; All files in a folder that is new or ignored.
++    (should (equal (dired-git-tests--states "fresh/a/") '(("b" . new))))
++    (should (equal (dired-git-tests--states "build/") '(("out" . ignored))))
++    ;; The same through a symbolic link.
++    (ert-with-temp-directory other
++      (let ((link (expand-file-name "link" other)))
++        (make-symbolic-link (expand-file-name "in") link)
++        (should (equal (dired-git-tests--states (file-name-as-directory link))
++                       '(("deep" . changed))))))))
++
++(ert-deftest dired-git-conflict ()
++  "A merge conflict has its own word, also on the folder."
++  (dired-git-tests--with-repository
++    (dired-git-tests--git "commit" "--quiet" "--all" "--message=2")
++    (dired-git-tests--git "checkout" "--quiet" "-b" "other")
++    (dired-git-tests--write "in/deep/edited" "three\n")
++    (dired-git-tests--git "commit" "--quiet" "--all" "--message=3")
++    (dired-git-tests--git "checkout" "--quiet" "main")
++    (dired-git-tests--write "in/deep/edited" "four\n")
++    (dired-git-tests--git "commit" "--quiet" "--all" "--message=4")
++    (dired-git-tests--git "merge" "--quiet" "other")
++    (should (eq (alist-get "in" (dired-git-tests--states default-directory)
++                           nil nil #'equal)
++                'conflict))
++    (should (equal (dired-git-tests--states "in/deep/") '(("edited" . conflict))))))
++
++(ert-deftest dired-git-inserted-folder ()
++  "The files of an inserted folder have states, and marks keep their face."
++  (dired-git-tests--with-repository
++    (with-current-buffer (dired-noselect default-directory)
++      (unwind-protect
++          (progn
++            (dired-git-setup)
++            (dired-insert-subdir (expand-file-name "in/deep/"))
++            (while dired-git--process (accept-process-output nil 0.05))
++            (should (dired-goto-file (expand-file-name "in/deep/edited")))
++            (should (eq (get-text-property (point) 'dired-git) 'changed))
++            (dired-goto-file (expand-file-name "x.o"))
++            (dired-mark 1)
++            (font-lock-ensure)
++            (dired-goto-file (expand-file-name "x.o"))
++            (should-not (memq 'dired-git-ignored
++                              (ensure-list (get-text-property (point) 'face)))))
++        (set-buffer-modified-p nil)
++        (kill-buffer)))))
++
++(ert-deftest dired-git-no-repository ()
++  "Outside a repository nothing is shown and no program runs."
++  (ert-with-temp-directory dir
++    (dired-git-tests--write (expand-file-name "file" dir))
++    (skip-unless (not (dired-git--root dir)))
++    (should-not (dired-git-tests--states dir))))
++
++;;; dired-git-tests.el ends here

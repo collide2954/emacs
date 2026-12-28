@@ -1,0 +1,112 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Brett Gilio <194427610+collide2954@users.noreply.github.com>
+Date: Mon, 28 Dec 2026 07:00:45 +0000
+Subject: [PATCH 170/173] Move deleted files to the trash by default
+
+* src/fileio.c (delete-by-moving-to-trash): Change the default.
+* doc/emacs/dired.texi (Dired Deletion):
+* doc/emacs/files.texi (Directories, Misc File Ops): Describe it.
+* test/misc/test-personal-defaults.el (personal-defaults-dired-trash):
+New test.
+
+diff --git a/doc/emacs/dired.texi b/doc/emacs/dired.texi
+index 1991ab0..99eaa91 100644
+--- a/doc/emacs/dired.texi
++++ b/doc/emacs/dired.texi
+@@ -358,10 +358,10 @@ directory you are asked for confirmation to delete, if you answer
+ any further questions.
+ 
+ @vindex delete-by-moving-to-trash@r{, and Dired}
+-  If you change the variable @code{delete-by-moving-to-trash} to
+-@code{t}, the above deletion commands will move the affected files or
+-directories into the operating system's Trash, instead of deleting
+-them outright.  @xref{Misc File Ops}.
++  The above deletion commands move the affected files or directories
++into the operating system's Trash.  To delete them outright instead,
++change the variable @code{delete-by-moving-to-trash} to @code{nil}.
++@xref{Misc File Ops}.
+ 
+   An alternative way of deleting files is to mark them with @kbd{m}
+ and delete with @kbd{D}, see @ref{Operating on Files}.
+diff --git a/doc/emacs/files.texi b/doc/emacs/files.texi
+index cc9b865..1cb1850 100644
+--- a/doc/emacs/files.texi
++++ b/doc/emacs/files.texi
+@@ -1667,9 +1667,9 @@ amount of free space on the disk that contains the directory.
+ using the minibuffer, and deletes the directory if it is empty.  If
+ the directory is not empty, you will be asked whether you want to
+ delete it recursively.  On systems that have a ``Trash'' (or ``Recycle
+-Bin'') feature, you can make this command move the specified directory
+-to the Trash instead of deleting it outright, by changing the variable
+-@code{delete-by-moving-to-trash} to @code{t}.  @xref{Misc File Ops},
++Bin'') feature, this command moves the specified directory to the
++Trash instead of deleting it outright, unless you change the variable
++@code{delete-by-moving-to-trash} to @code{nil}.  @xref{Misc File Ops},
+ for more information about using the Trash.
+ 
+ @node Comparing Files
+@@ -2120,10 +2120,9 @@ brought back later if you change your mind.  (The way to restore
+ trashed files is system-dependent.)
+ 
+ @vindex delete-by-moving-to-trash
+-  By default, Emacs deletion commands do @emph{not} use the Trash.  To
+-use the Trash (when it is available) for common deletion commands,
+-change the variable @code{delete-by-moving-to-trash} to @code{t}.
+-This affects the commands @kbd{M-x delete-file} and @kbd{M-x
++  By default, common deletion commands use the Trash when it is
++available.  To delete files outright instead, change the variable
++@code{delete-by-moving-to-trash} to @code{nil}.  This affects the commands @kbd{M-x delete-file} and @kbd{M-x
+ delete-directory} (@pxref{Directories}), as well as the deletion
+ commands in Dired (@pxref{Dired Deletion}).  Supplying a prefix
+ argument to @kbd{M-x delete-file} or @kbd{M-x delete-directory} makes
+diff --git a/src/fileio.c b/src/fileio.c
+index 940dc71..820fd94 100644
+--- a/src/fileio.c
++++ b/src/fileio.c
+@@ -6978,7 +6978,7 @@ When non-nil, certain file deletion commands use the function
+ `move-file-to-trash' instead of deleting files outright.
+ This includes interactive calls to `delete-file' and
+ `delete-directory' and the Dired deletion commands.  */);
+-  delete_by_moving_to_trash = 0;
++  delete_by_moving_to_trash = true;
+   DEFSYM (Qdelete_by_moving_to_trash, "delete-by-moving-to-trash");
+ 
+   /* Lisp function for interactive file delete with trashing */
+diff --git a/test/misc/test-personal-defaults.el b/test/misc/test-personal-defaults.el
+index 18fcd3f..5b0545e 100644
+--- a/test/misc/test-personal-defaults.el
++++ b/test/misc/test-personal-defaults.el
+@@ -323,6 +323,33 @@ The new Emacs runs in a terminal of its own."
+       (insert-file-contents manual)
+       (should (search-forward "This is a patched GNU Emacs." nil t)))))
+ 
++;; A file deleted in Dired goes to the trash of the desktop.
++(ert-deftest personal-defaults-dired-trash ()
++  (should (eq (default-toplevel-value 'delete-by-moving-to-trash) t))
++  (ert-with-temp-directory home
++    (let* ((trash (expand-file-name "data/Trash/" home))
++           (file (expand-file-name "work/letter.txt" home))
++           (trash-directory nil)
++           (process-environment
++            (cons (concat "XDG_DATA_HOME=" (expand-file-name "data" home))
++                  process-environment)))
++      (make-directory (file-name-directory file))
++      (write-region "Dear" nil file nil 'silent)
++      (let ((buffer (dired-noselect (file-name-directory file))))
++        (unwind-protect
++            (with-current-buffer buffer
++              (dired-goto-file file)
++              (dired-flag-file-deletion 1)
++              (let ((dired-deletion-confirmer #'always))
++                (dired-do-flagged-delete t)))
++          (set-buffer-modified-p nil)
++          (kill-buffer buffer)))
++      (should-not (file-exists-p file))
++      (should (file-exists-p (expand-file-name "files/letter.txt" trash)))
++      (with-temp-buffer
++        (insert-file-contents (expand-file-name "info/letter.txt.trashinfo" trash))
++        (should (search-forward (concat "Path=" file) nil t))))))
++
+ (provide 'test-personal-defaults)
+ 
+ ;;; test-personal-defaults.el ends here

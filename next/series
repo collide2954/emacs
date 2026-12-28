@@ -1,3 +1,7 @@
 0167-Fix-drawing-of-canvas-images-in-Cairo-builds.patch
 0168-Fix-blurry-images-on-HiDPI-displays-in-Cairo-bug-824.patch
 0169-Don-t-draw-a-dark-line-around-scaled-images.patch
+0170-Move-deleted-files-to-the-trash-by-default.patch
+0171-List-folders-first-and-numbers-in-their-order-in-Dir.patch
+0172-Keep-Dired-up-to-date-and-in-one-buffer.patch
+0173-Show-the-Git-state-of-files-in-Dired.patch

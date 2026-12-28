@@ -1,0 +1,244 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Brett Gilio <194427610+collide2954@users.noreply.github.com>
+Date: Mon, 28 Dec 2026 07:02:01 +0000
+Subject: [PATCH 172/173] Keep Dired up to date, and in one buffer
+
+A Dired buffer now follows changes in its folder, and opening a folder in
+it kills the buffer, unless files are marked or flagged there.
+
+* lisp/dired.el (dired-kill-when-opening-new-dired-buffer)
+(dired-auto-revert-buffer): Change the default.
+(dired--find-possibly-alternative-file, dired-mouse-find-file): Keep a
+buffer with marks or flags.
+* lisp/autorevert.el (global-auto-revert-non-file-buffers): Accept a list
+of major modes, and make (dired-mode) the default.
+(auto-revert--global-add-current-buffer): Obey it.
+(auto-revert-handler): Print no message for the modes in this list.
+* doc/emacs/dired.texi (Dired Visiting, Dired Updating):
+* doc/emacs/arevert-xtra.texi (Non-File Buffers): Describe it.
+* test/misc/test-personal-defaults.el (personal-defaults-dired-refresh):
+New test.
+* test/lisp/dired-tests.el (dired-test-bug27243-01)
+(dired-test-bug27243-02): Bind the option that these tests depend on.
+
+diff --git a/doc/emacs/arevert-xtra.texi b/doc/emacs/arevert-xtra.texi
+index d31fc1e..ca809fc 100644
+--- a/doc/emacs/arevert-xtra.texi
++++ b/doc/emacs/arevert-xtra.texi
+@@ -8,11 +8,12 @@
+ @node Non-File Buffers
+ @subsection Auto Reverting Non-File Buffers
+ 
+-Global Auto Revert Mode normally only reverts file buffers.  There are
+-two ways to auto-revert certain non-file buffers: by enabling Auto
+-Revert Mode in those buffers (using @kbd{M-x auto-revert-mode}); and
+-by setting @code{global-auto-revert-non-file-buffers} to a
+-non-@code{nil} value.  The latter enables Auto Reverting for all types
++Global Auto Revert Mode normally only reverts file buffers and Dired
++buffers.  There are two ways to auto-revert other non-file buffers: by
++enabling Auto Revert Mode in those buffers (using @kbd{M-x
++auto-revert-mode}); and by setting
++@code{global-auto-revert-non-file-buffers} to a list of their major
++modes, or to @code{t}.  The latter enables Auto Reverting for all types
+ of buffers for which it is implemented (listed in the menu below).
+ 
+ Like file buffers, non-file buffers should normally not revert while
+diff --git a/doc/emacs/dired.texi b/doc/emacs/dired.texi
+index 1a716ea..fc94508 100644
+--- a/doc/emacs/dired.texi
++++ b/doc/emacs/dired.texi
+@@ -524,11 +524,11 @@ for @file{..} and typing @kbd{f} there.
+ 
+ @defopt dired-kill-when-opening-new-dired-buffer
+   When visiting a new sub-directory in Dired, Emacs will (by default)
+-open a new buffer to display this new directory, and leave the old
+-Dired buffer as is.  If this user option is non-@code{nil}, the old
+-Dired buffer will be killed after selecting the new directory.  This
++kill the old Dired buffer after selecting the new directory.  This
+ means that if you're traversing a directory structure in Dired, you
+-won't end up with more than a single Dired buffer.
++won't end up with more than a single Dired buffer.  A buffer with
++marked or flagged files is kept.  If this user option is @code{nil},
++Emacs always leaves the old Dired buffer as is.
+ @end defopt
+ 
+ @node Marks vs Flags
+@@ -1559,7 +1559,9 @@ listing, and see @ref{Dired Updating}, for how to delete it.
+ 
+   This section describes commands to update the Dired buffer to reflect
+ outside (non-Dired) changes in the directories and files, and to delete
+-part of the Dired buffer.
++part of the Dired buffer.  When a file is added to a local directory or
++removed from it, its Dired buffer updates by itself, unless it has marks
++or flags (@pxref{Auto Revert}).
+ 
+ @table @kbd
+ @item g
+diff --git a/lisp/autorevert.el b/lisp/autorevert.el
+index f3e1767..67e4173 100644
+--- a/lisp/autorevert.el
++++ b/lisp/autorevert.el
+@@ -216,10 +216,13 @@ would only waste precious space."
+   :group 'auto-revert
+   :type 'hook)
+ 
+-(defcustom global-auto-revert-non-file-buffers nil
++(defcustom global-auto-revert-non-file-buffers '(dired-mode)
+   "When nil, Global Auto-Revert Mode operates only on file-visiting buffers.
+ 
+-When non-nil, both file buffers and buffers with a custom
++When a list of major modes, it also operates on buffers in these modes
++and in the modes derived from them, if they support it.
++
++When t, both file buffers and buffers with a custom
+ `revert-buffer-function' and a `buffer-stale-function' are
+ reverted by Global Auto-Revert Mode.  These include the Buffer
+ List buffer displayed by `buffer-menu', and Dired buffers showing
+@@ -233,7 +236,9 @@ them manually.
+ Use this option with care since it could lead to excessive auto-reverts.
+ For more information, see Info node `(emacs)Auto Revert'."
+   :group 'auto-revert
+-  :type 'boolean
++  :type '(choice (const :tag "Only file buffers" nil)
++                 (repeat :tag "Also buffers in these major modes" symbol)
++                 (const :tag "All buffers that support it" t))
+   :link '(info-link "(emacs)Auto Revert"))
+ 
+ (defcustom global-auto-revert-ignore-modes ()
+@@ -553,7 +558,9 @@ specifies in the mode line."
+   "Set current buffer to be tracked by Global Auto-Revert if appropriate."
+   (when (and (not auto-revert--global-mode)
+              (or buffer-file-name
+-                 (and global-auto-revert-non-file-buffers
++                 (and (if (consp global-auto-revert-non-file-buffers)
++                          (derived-mode-p global-auto-revert-non-file-buffers)
++                        global-auto-revert-non-file-buffers)
+                       (not (string-prefix-p " " (buffer-name)))
+                       ;; Any non-file buffer must have a custom
+                       ;; `buffer-stale-function' to be tracked, since
+@@ -847,7 +854,12 @@ This is an internal function used by Auto-Revert Mode."
+ 
+     (when revert
+       (when (and auto-revert-verbose
+-                 (not (eq revert 'fast)))
++                 (not (eq revert 'fast))
++                 ;; The modes in this list are quiet: a program can
++                 ;; change a folder again and again.
++                 (or buffer-file-name
++                     auto-revert-mode
++                     (not (consp global-auto-revert-non-file-buffers))))
+         (message "Reverting buffer `%s'" (buffer-name)))
+       (setq auto-revert-notify-modified-p nil
+             auto-revert--last-time (current-time))
+diff --git a/lisp/dired.el b/lisp/dired.el
+index 061c93e..31205c6 100644
+--- a/lisp/dired.el
++++ b/lisp/dired.el
+@@ -435,8 +435,9 @@ is anywhere on its Dired line, except the beginning of the line."
+   :group 'dired
+   :version "28.1")
+ 
+-(defcustom dired-kill-when-opening-new-dired-buffer nil
+-  "If non-nil, kill the current buffer when selecting a new directory."
++(defcustom dired-kill-when-opening-new-dired-buffer t
++  "If non-nil, kill the current buffer when selecting a new directory.
++A buffer with marked or flagged files is kept."
+   :type 'boolean
+   :group 'dired
+   :version "28.1")
+@@ -1347,7 +1348,7 @@ This feature is used by Auto Revert mode."
+ 	 buffer-read-only
+ 	 (dired-directory-changed-p dirname))))
+ 
+-(defcustom dired-auto-revert-buffer nil
++(defcustom dired-auto-revert-buffer #'dired-directory-changed-p
+   "Automatically revert Dired buffers on revisiting their directory.
+ This option controls whether to refresh the directory listing in a
+ Dired buffer when the directory that is already in some Dired buffer
+@@ -3153,6 +3154,7 @@ directory in another window."
+   "Find FILE, but respect `dired-kill-when-opening-new-dired-buffer'."
+   (if (and dired-kill-when-opening-new-dired-buffer
+            (file-directory-p file)
++           (not (buffer-modified-p))
+            (< (length (get-buffer-window-list)) 2))
+       (progn
+         (set-buffer-modified-p nil)
+@@ -3191,7 +3193,8 @@ functions to visit the file and directory, respectively.  If
+ omitted or nil, these arguments default to `find-file' and `dired',
+ respectively.  If `dired-kill-when-opening-new-dired-buffer' is
+ non-nil, FIND-DIR-FUNC defaults to `find-alternate-file' instead,
+-so that the original Dired buffer is not kept."
++so that the original Dired buffer is not kept, unless it has marked
++or flagged files."
+   (interactive "e" dired-mode)
+   (or find-file-func (setq find-file-func 'find-file))
+   (let (window pos file)
+@@ -3204,6 +3207,7 @@ so that the original Dired buffer is not kept."
+       (unless find-dir-func
+         (setq find-dir-func
+               (if (and dired-kill-when-opening-new-dired-buffer
++                       (not (buffer-modified-p))
+                        (< (length (get-buffer-window-list)) 2))
+                   'find-alternate-file
+                 'dired)))
+diff --git a/test/lisp/dired-tests.el b/test/lisp/dired-tests.el
+index 47ead6a..89ea1b5 100644
+--- a/test/lisp/dired-tests.el
++++ b/test/lisp/dired-tests.el
+@@ -146,7 +146,9 @@
+     (let* ((save-pos (lambda ()
+                        (with-current-buffer (car (dired-buffers-for-dir test-dir))
+                          (dired-save-positions))))
+-           (dired-auto-revert-buffer t) buffers)
++           (dired-auto-revert-buffer t)
++           (dired-kill-when-opening-new-dired-buffer nil)
++           buffers)
+       ;; On MS-Windows, get rid of 8+3 short names in test-dir, if the
+       ;; corresponding long file names exist, otherwise such names trip
+       ;; dired-buffers-for-dir.
+@@ -190,6 +192,7 @@
+   "Test for https://debbugs.gnu.org/cgi/bugreport.cgi?bug=27243#28 ."
+   (ert-with-temp-directory test-dir
+     (let ((dired-auto-revert-buffer t)
++          (dired-kill-when-opening-new-dired-buffer nil)
+           buffers)
+       ;; On MS-Windows, get rid of 8+3 short names in test-dir, if the
+       ;; corresponding long file names exist, otherwise such names trip
+diff --git a/test/misc/test-personal-defaults.el b/test/misc/test-personal-defaults.el
+index 372ab40..51b11e7 100644
+--- a/test/misc/test-personal-defaults.el
++++ b/test/misc/test-personal-defaults.el
+@@ -382,6 +382,33 @@ The new Emacs runs in a terminal of its own."
+               (should (equal (funcall files) '("zoo" "apple" "file2.txt" "file10.txt")))))
+         (kill-buffer buffer)))))
+ 
++;; A Dired buffer follows its folder, and opening a folder in it does not
++;; leave the old buffer behind.
++(ert-deftest personal-defaults-dired-refresh ()
++  (ert-with-temp-directory dir
++    (make-directory (expand-file-name "inner" dir))
++    (should
++     (equal (personal-defaults--in-new-emacs
++             `(let ((auto-revert-interval 1) (old (dired ,dir)) (new nil) marked)
++                (write-region "" nil ,(expand-file-name "arrived" dir) nil 'silent)
++                (with-timeout (15)
++                  (while (not (save-excursion (goto-char (point-min))
++                                              (search-forward "arrived" nil t)))
++                    (sleep-for 0.2)))
++                (setq new (save-excursion (goto-char (point-min))
++                                          (and (search-forward "arrived" nil t) t)))
++                (dired-goto-file ,(expand-file-name "inner" dir))
++                (dired-find-file)
++                (let ((gone (not (buffer-live-p old))))
++                  ;; Marks would be lost, so this buffer stays.
++                  (setq marked (dired ,dir))
++                  (dired-goto-file ,(expand-file-name "arrived" dir))
++                  (dired-mark 1)
++                  (dired-goto-file ,(expand-file-name "inner" dir))
++                  (dired-find-file)
++                  (list new gone (buffer-live-p marked)))))
++            '(t t t)))))
++
+ (provide 'test-personal-defaults)
+ 
+ ;;; test-personal-defaults.el ends here

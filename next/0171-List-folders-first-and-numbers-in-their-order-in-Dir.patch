@@ -1,0 +1,103 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Brett Gilio <194427610+collide2954@users.noreply.github.com>
+Date: Mon, 28 Dec 2026 07:00:45 +0000
+Subject: [PATCH 171/173] List folders first and numbers in their order in
+ Dired
+
+* lisp/dired.el (dired-listing-switches): Change the default.
+* lisp/net/tramp-sh.el (tramp-sh-handle-insert-directory): Leave out
+--group-directories-first if the remote ls does not know it.
+* doc/emacs/dired.texi (Dired Enter): Describe the default.
+* test/misc/test-personal-defaults.el (personal-defaults-dired-order):
+New test.
+
+diff --git a/doc/emacs/dired.texi b/doc/emacs/dired.texi
+index 99eaa91..1a716ea 100644
+--- a/doc/emacs/dired.texi
++++ b/doc/emacs/dired.texi
+@@ -134,7 +134,9 @@ minibuffer before you enter the directory specification.  No matter
+ how they are specified, the @command{ls} switches can include short
+ options (that is, single characters) requiring no arguments, and long
+ options (starting with @samp{--}) whose arguments are specified with
+-@samp{=}.
++@samp{=}.  The default lists directories before other files, puts
++@file{file2} before @file{file10}, and shows sizes in units such as
++@samp{K} and @samp{M}.
+ 
+ You can declare @code{dired-listing-switches} as a connection-local
+ variable in order to adjust its value to match what a remote system
+diff --git a/lisp/dired.el b/lisp/dired.el
+index 61d2791..061c93e 100644
+--- a/lisp/dired.el
++++ b/lisp/dired.el
+@@ -60,7 +60,7 @@
+   :group 'dired)
+ 
+ ;;;###autoload
+-(defcustom dired-listing-switches "-al"
++(defcustom dired-listing-switches "-alhv --group-directories-first"
+   "Switches passed to `ls' for Dired.  MUST contain the `l' option.
+ May contain all other options that don't contradict `-l';
+ may contain even `F', `b', `i' and `s'.  See also the variable
+diff --git a/lisp/net/tramp-sh.el b/lisp/net/tramp-sh.el
+index f567a22..5bc9d73 100644
+--- a/lisp/net/tramp-sh.el
++++ b/lisp/net/tramp-sh.el
+@@ -2798,7 +2798,13 @@ The method used must be an out-of-band method."
+ 			(split-string (tramp-sh--quoting-style-options v))
+ 			(when dired `(,dired))))
+ 	  (unless dired
+-	    (setq switches (seq-difference switches '("-N" "--dired")))))
++	    (setq switches (seq-difference switches '("-N" "--dired"))))
++	  ;; This is in the default of `dired-listing-switches', but only
++	  ;; some versions of ls know it.
++	  (let ((option "--group-directories-first"))
++	    (when (and (member option switches)
++		       (not (tramp-get-ls-command-with v option)))
++	      (setq switches (remove option switches)))))
+ 	(when wildcard
+           (setq wildcard (tramp-run-real-handler
+ 			  #'file-name-nondirectory (list localname)))
+diff --git a/test/misc/test-personal-defaults.el b/test/misc/test-personal-defaults.el
+index 5b0545e..372ab40 100644
+--- a/test/misc/test-personal-defaults.el
++++ b/test/misc/test-personal-defaults.el
+@@ -350,6 +350,38 @@ The new Emacs runs in a terminal of its own."
+         (insert-file-contents (expand-file-name "info/letter.txt.trashinfo" trash))
+         (should (search-forward (concat "Path=" file) nil t))))))
+ 
++;; Dired lists folders first, and numbers in names in their order.
++(ert-deftest personal-defaults-dired-order ()
++  (require 'dired)
++  (skip-unless (zerop (call-process insert-directory-program nil nil nil
++                                    "-v" "--group-directories-first")))
++  (ert-with-temp-directory dir
++    (dolist (name '("file10.txt" "file2.txt" "apple"))
++      (write-region (make-string 5000 ?x) nil (expand-file-name name dir) nil 'silent))
++    (make-directory (expand-file-name "zoo" dir))
++    (let ((buffer (dired-noselect dir)))
++      (unwind-protect
++          (with-current-buffer buffer
++            (let ((files (lambda ()
++                           (let (names)
++                             (goto-char (point-min))
++                             (while (not (eobp))
++                               (when-let* ((name (dired-get-filename 'no-dir t)))
++                                 (push name names))
++                               (forward-line 1))
++                             (seq-difference (nreverse names) '("." ".."))))))
++              (should (equal (funcall files) '("zoo" "apple" "file2.txt" "file10.txt")))
++              (should (string-match-p " 4\\.9K " (buffer-string)))
++              (should (equal mode-name "Dired by name"))
++              ;; `s' still sorts by date.
++              (set-file-times (expand-file-name "file10.txt" dir) (time-add nil 60))
++              (dired-sort-toggle-or-edit)
++              (should (equal mode-name "Dired by date"))
++              (should (equal (seq-take (funcall files) 2) '("zoo" "file10.txt")))
++              (dired-sort-toggle-or-edit)
++              (should (equal (funcall files) '("zoo" "apple" "file2.txt" "file10.txt")))))
++        (kill-buffer buffer)))))
++
+ (provide 'test-personal-defaults)
+ 
+ ;;; test-personal-defaults.el ends here
