@@ -1,0 +1,172 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Brett Gilio <194427610+collide2954@users.noreply.github.com>
+Date: Mon, 28 Dec 2026 11:14:25 +0000
+Subject: [PATCH] Keep Ediff in one frame, with the files side by side
+
+* lisp/vc/ediff-wind.el (ediff-window-setup-function): Default to
+ediff-setup-windows-plain.
+(ediff-split-window-function): Default to split-window-horizontally.
+* doc/misc/ediff.texi (Window and Frame Configuration)
+(Miscellaneous): Describe the defaults.
+* test/misc/test-personal-defaults.el
+(personal-defaults-ediff-windows): New test.
+
+diff --git a/doc/misc/ediff.texi b/doc/misc/ediff.texi
+index 2fe7437..5644d55 100644
+--- a/doc/misc/ediff.texi
++++ b/doc/misc/ediff.texi
+@@ -1372,13 +1372,13 @@ the variable @code{ediff-help-message}, which is local to
+ @node Window and Frame Configuration
+ @section Window and Frame Configuration
+ 
+-On a non-graphical display, Ediff sets things up in one frame, splitting
+-it between a small control window and the windows for buffers A, B, and C@.
+-The split between these windows can be horizontal or
+-vertical, which can be changed interactively by typing @kbd{|} while the
+-cursor is in the control window.
++By default, Ediff sets things up in one frame, splitting it between a
++small control window and the windows for buffers A, B, and C@.  The files
++are side by side.  To put them one above the other, type @kbd{|} while
++the cursor is in the control window.
+ 
+-On a graphical display, Ediff sets up a dedicated frame for Ediff Control
++With the multiframe setup (see @code{ediff-window-setup-function} below),
++Ediff sets up a dedicated frame for Ediff Control
+ Panel and then it chooses windows as follows: If one of the buffers
+ is invisible, it is displayed in the currently selected frame.  If
+ a buffer is visible, it is displayed in the frame where it is visible.
+@@ -1465,24 +1465,19 @@ window manager and other factors).
+ 
+ @findex ediff-setup-windows
+ To make more creative changes in the way Ediff sets up windows, you can
+-rewrite the function @code{ediff-setup-windows}.  However, we believe
+-that detaching Ediff Control Panel from the rest and making it into a
+-separate frame offers an important opportunity by allowing you to
+-iconify that frame.  The icon will usually accept all of the Ediff
+-commands, but will free up valuable real estate on your screen (this may
+-depend on your window manager, though).
++rewrite the function @code{ediff-setup-windows}.
+ 
+ The following variable controls how windows are set up:
+ 
+ @table @code
+ @item ediff-window-setup-function
+ @vindex ediff-window-setup-function
+-The multiframe setup is done by the
+-@code{ediff-setup-windows-multiframe} function, which is the default on
+-windowing displays.  The plain setup, one where all windows are always
+-in one frame, is done by @code{ediff-setup-windows-plain}, which is the
+-default on a non-graphical display (or in an xterm window).  In fact,
+-under Emacs, you can switch freely between these two setups by executing
++The plain setup, one where all windows are always in one frame, is done
++by @code{ediff-setup-windows-plain}, which is the default.  The
++multiframe setup is done by the @code{ediff-setup-windows-multiframe}
++function.  To use it on graphical displays only, set the variable to
++@code{ediff-setup-windows-default}.  In fact, under Emacs, you can switch
++freely between these two setups by executing
+ the command @code{ediff-toggle-multiframe} using the Minibuffer of the
+ Menubar.
+ @findex ediff-setup-windows-multiframe
+@@ -2234,11 +2229,11 @@ Here are a few other variables for customizing Ediff:
+ @item ediff-split-window-function
+ @vindex ediff-split-window-function
+ Controls the way you want the window be split between file-A and file-B
+-(and file-C, if applicable).  It defaults to the vertical split
+-(@code{split-window-vertically}, but you can set it to
+-@code{split-window-horizontally}, if you so wish.
+-Ediff also lets you switch from vertical to horizontal split and back
+-interactively.
++(and file-C, if applicable).  It defaults to
++@code{split-window-horizontally}, which puts the files side by side.
++To put them one above the other, set it to
++@code{split-window-vertically}.  Ediff also lets you switch between the
++two interactively, with @kbd{|}.
+ 
+ Note that if Ediff detects that all the buffers it compares are displayed in
+ separate frames, it assumes that the user wants them to be so displayed
+@@ -2253,9 +2248,8 @@ You can also swap the windows where buffers are displayed by typing
+ @vindex ediff-merge-split-window-function
+ Controls how windows are
+ split between buffers A and B in the merge mode.
+-This variable is like @code{ediff-split-window-function}, but it defaults
+-to @code{split-window-horizontally} instead of
+-@code{split-window-vertically}.
++This variable is like @code{ediff-split-window-function}, with the same
++default.
+ 
+ @item ediff-make-wide-display-function
+ @vindex ediff-make-wide-display-function
+diff --git a/lisp/vc/ediff-wind.el b/lisp/vc/ediff-wind.el
+index c7a9b1b..fb49c76 100644
+--- a/lisp/vc/ediff-wind.el
++++ b/lisp/vc/ediff-wind.el
+@@ -36,13 +36,14 @@
+   :group 'ediff
+   :group 'frames)
+ 
+-(defcustom ediff-window-setup-function #'ediff-setup-windows-default
++(defcustom ediff-window-setup-function #'ediff-setup-windows-plain
+   "Function called to set up windows.
+ Ediff provides a choice of three functions:
+  (1) `ediff-setup-windows-multiframe', which sets the control panel
+      in a separate frame.
+- (2) `ediff-setup-windows-plain', which does everything in one frame
+- (3) `ediff-setup-windows-default' (the default), which does (1)
++ (2) `ediff-setup-windows-plain' (the default), which does everything
++     in one frame
++ (3) `ediff-setup-windows-default', which does (1)
+      on a graphical display and (2) on a text terminal.
+ 
+ The command \\[ediff-toggle-multiframe] can be used to toggle
+@@ -115,10 +116,10 @@ Used to minimize the need to rearrange windows.")
+     (Ancestor . ediff-window-Ancestor)))
+ 
+ 
+-(defcustom ediff-split-window-function #'split-window-vertically
++(defcustom ediff-split-window-function #'split-window-horizontally
+   "The function used to split the main window between buffer-A and buffer-B.
+-You can set it to a horizontal split instead of the default vertical split
+-by setting this variable to `split-window-horizontally'.
++The default puts the two buffers side by side.  To put one above the
++other, set this variable to `split-window-vertically'.
+ You can also have your own function to do fancy splits as long as that
+ function returns the new window it made.
+ This variable has no effect when buffer-A/B are shown in different frames.
+diff --git a/test/misc/test-personal-defaults.el b/test/misc/test-personal-defaults.el
+index e87fb0a..f284735 100644
+--- a/test/misc/test-personal-defaults.el
++++ b/test/misc/test-personal-defaults.el
+@@ -456,6 +456,33 @@ The new Emacs runs in a terminal of its own."
+           (kill-buffer buffer)
+           (tramp-cleanup-all-connections))))))
+ 
++(ert-deftest personal-defaults-ediff-windows ()
++  "Ediff stays in one frame and shows the files side by side."
++  (skip-unless (executable-find "diff"))
++  (require 'ediff)
++  (let ((a (generate-new-buffer "ediff-a"))
++        (b (generate-new-buffer "ediff-b"))
++        (ediff-keep-variants t))
++    (unwind-protect
++        (save-window-excursion
++          (with-current-buffer a (insert "one\ntwo\n"))
++          (with-current-buffer b (insert "one\n2\n"))
++          (let* ((frames (length (frame-list)))
++                 (control (ediff-buffers a b))
++                 (window-a (get-buffer-window a))
++                 (window-b (get-buffer-window b)))
++            (unwind-protect
++                (progn
++                  (should (= (length (frame-list)) frames))
++                  (should (get-buffer-window control))
++                  (should (= (window-top-line window-a)
++                             (window-top-line window-b)))
++                  (should-not (= (window-left-column window-a)
++                                 (window-left-column window-b))))
++              (with-current-buffer control (ediff-really-quit nil)))))
++      (kill-buffer a)
++      (kill-buffer b))))
++
+ (provide 'test-personal-defaults)
+ 
+ ;;; test-personal-defaults.el ends here
