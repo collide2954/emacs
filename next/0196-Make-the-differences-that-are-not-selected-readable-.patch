@@ -1,0 +1,147 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Brett Gilio <194427610+collide2954@users.noreply.github.com>
+Date: Mon, 28 Dec 2026 16:34:30 +0000
+Subject: [PATCH] Make the differences that are not selected readable in Ediff
+
+The color name Grey means #808080 in a build with GTK, and not #bebebe.
+With a dark background, white text was on light gray.
+
+* lisp/vc/ediff-init.el (ediff-even-diff-A, ediff-even-diff-B)
+(ediff-even-diff-C, ediff-even-diff-Ancestor, ediff-odd-diff-A)
+(ediff-odd-diff-B, ediff-odd-diff-C, ediff-odd-diff-Ancestor): Use the
+same gray in each buffer, close to the background, and no color names.
+* test/misc/test-personal-defaults.el
+(personal-defaults-ediff-colors): New test.
+
+diff --git a/lisp/vc/ediff-init.el b/lisp/vc/ediff-init.el
+index c24cdd6..9c0e718 100644
+--- a/lisp/vc/ediff-init.el
++++ b/lisp/vc/ediff-init.el
+@@ -950,9 +950,9 @@ this variable represents.")
+   `((((type pc))
+      (:foreground "green3" :background "light grey" :extend t))
+     (((class color) (min-colors 88) (background light))
+-     (:distant-foreground "Black" :background "light grey" :extend t))
++     (:distant-foreground "Black" :background "#eeeeee" :extend t))
+     (((class color) (min-colors 88) (background dark))
+-     (:distant-foreground "White" :background "dark grey" :extend t))
++     (:distant-foreground "White" :background "#303030" :extend t))
+     (((class color) (min-colors 16))
+      (:foreground "Black" :background "light grey" :extend t))
+     (((class color))
+@@ -971,9 +971,9 @@ this variable represents.")
+ 
+ (defface ediff-even-diff-B
+   `((((class color) (min-colors 88) (background light))
+-     (:distant-foreground "Black" :background "Grey" :extend t))
++     (:distant-foreground "Black" :background "#eeeeee" :extend t))
+     (((class color) (min-colors 88) (background dark))
+-     (:distant-foreground "White" :background "dim grey" :extend t))
++     (:distant-foreground "White" :background "#303030" :extend t))
+     (((class color) (min-colors 16))
+      (:foreground "White" :background "Grey" :extend t))
+     (((class color))
+@@ -993,9 +993,9 @@ this variable represents.")
+   `((((type pc))
+      (:foreground "yellow3" :background "light grey" :extend t))
+     (((class color) (min-colors 88) (background light))
+-     (:distant-foreground "Black" :background "light grey" :extend t))
++     (:distant-foreground "Black" :background "#eeeeee" :extend t))
+     (((class color) (min-colors 88) (background dark))
+-     (:distant-foreground "White" :background "dark grey" :extend t))
++     (:distant-foreground "White" :background "#303030" :extend t))
+     (((class color) (min-colors 16))
+      (:foreground "Black" :background "light grey" :extend t))
+     (((class color))
+@@ -1016,9 +1016,9 @@ this variable represents.")
+   `((((type pc))
+      (:foreground "cyan3" :background "light grey" :extend t))
+     (((class color) (min-colors 88) (background light))
+-     (:distant-foreground "Black" :background "Grey" :extend t))
++     (:distant-foreground "Black" :background "#eeeeee" :extend t))
+     (((class color) (min-colors 88) (background dark))
+-     (:distant-foreground "White" :background "dim grey" :extend t))
++     (:distant-foreground "White" :background "#303030" :extend t))
+     (((class color) (min-colors 16))
+      (:foreground "White" :background "Grey" :extend t))
+     (((class color))
+@@ -1046,9 +1046,9 @@ this variable represents.")
+   '((((type pc))
+      (:foreground "green3" :background "gray40" :extend t))
+     (((class color) (min-colors 88) (background light))
+-     (:distant-foreground "Black" :background "Grey" :extend t))
++     (:distant-foreground "Black" :background "#e4e4e4" :extend t))
+     (((class color) (min-colors 88) (background dark))
+-     (:distant-foreground "White" :background "dim grey" :extend t))
++     (:distant-foreground "White" :background "#3c3c3c" :extend t))
+     (((class color) (min-colors 16))
+      (:foreground "White" :background "Grey" :extend t))
+     (((class color))
+@@ -1068,9 +1068,9 @@ this variable represents.")
+   '((((type pc))
+      (:foreground "White" :background "gray40" :extend t))
+     (((class color) (min-colors 88) (background light))
+-     (:distant-foreground "Black" :background "light grey" :extend t))
++     (:distant-foreground "Black" :background "#e4e4e4" :extend t))
+     (((class color) (min-colors 88) (background dark))
+-     (:distant-foreground "White" :background "dark grey" :extend t))
++     (:distant-foreground "White" :background "#3c3c3c" :extend t))
+     (((class color) (min-colors 16))
+      (:foreground "Black" :background "light grey" :extend t))
+     (((class color))
+@@ -1090,9 +1090,9 @@ this variable represents.")
+   '((((type pc))
+      (:foreground "yellow3" :background "gray40" :extend t))
+     (((class color) (min-colors 88) (background light))
+-     (:distant-foreground "Black" :background "Grey" :extend t))
++     (:distant-foreground "Black" :background "#e4e4e4" :extend t))
+     (((class color) (min-colors 88) (background dark))
+-     (:distant-foreground "White" :background "dim grey" :extend t))
++     (:distant-foreground "White" :background "#3c3c3c" :extend t))
+     (((class color) (min-colors 16))
+      (:foreground "White" :background "Grey" :extend t))
+     (((class color))
+@@ -1109,8 +1109,10 @@ widget to customize the actual face object `ediff-odd-diff-C'
+ this variable represents.")
+ 
+ (defface ediff-odd-diff-Ancestor
+-  '((((class color) (min-colors 88))
+-     (:background "gray40" :extend t))
++  '((((class color) (min-colors 88) (background light))
++     (:distant-foreground "Black" :background "#e4e4e4" :extend t))
++    (((class color) (min-colors 88) (background dark))
++     (:distant-foreground "White" :background "#3c3c3c" :extend t))
+     (((class color) (min-colors 16))
+      (:foreground "cyan3" :background "gray40" :extend t))
+     (((class color))
+diff --git a/test/misc/test-personal-defaults.el b/test/misc/test-personal-defaults.el
+index f284735..a9cd17e 100644
+--- a/test/misc/test-personal-defaults.el
++++ b/test/misc/test-personal-defaults.el
+@@ -483,6 +483,26 @@ The new Emacs runs in a terminal of its own."
+       (kill-buffer a)
+       (kill-buffer b))))
+ 
++(ert-deftest personal-defaults-ediff-colors ()
++  "Text stays readable in the differences that are not selected."
++  (require 'ediff)
++  (dolist (kind '("even" "odd"))
++    (dolist (style '(light dark))
++      (let (colors)
++        (dolist (buffer '("A" "B" "C" "Ancestor"))
++          (let* ((face (intern (format "ediff-%s-diff-%s" kind buffer)))
++                 (entry (assoc `((class color) (min-colors 88)
++                                 (background ,style))
++                               (face-default-spec face))))
++            (push (plist-get (cadr entry) :background) colors)))
++        ;; A difference looks the same in each buffer.
++        (should (= (length (seq-uniq colors)) 1))
++        ;; A color name can mean another color on another toolkit.
++        (should (string-match "\\`#\\([0-9a-f]\\{2\\}\\)\\1\\1\\'"
++                              (car colors)))
++        (let ((gray (string-to-number (match-string 1 (car colors)) 16)))
++          (should (if (eq style 'light) (> gray #xdf) (< gray #x41))))))))
++
+ (provide 'test-personal-defaults)
+ 
+ ;;; test-personal-defaults.el ends here
