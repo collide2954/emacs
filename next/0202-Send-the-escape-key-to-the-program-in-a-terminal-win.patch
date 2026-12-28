@@ -1,0 +1,97 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Brett Gilio <194427610+collide2954@users.noreply.github.com>
+Date: Mon, 28 Dec 2026 18:06:52 +0000
+Subject: [PATCH] Send the escape key to the program in a terminal window
+
+The escape key is the same as C-g in this Emacs, and Term passed that on:
+a program in a terminal window got C-g, so that nobody could leave insert
+mode in vi with the key.  In char mode, Term now sends the character ESC.
+
+* lisp/term.el (term-raw-map): Bind the escape key.
+(term-send-escape): New command.
+* doc/emacs/misc.texi (Term Mode):
+* doc/emacs/trouble.texi (Quitting): Describe the key.
+* test/misc/test-personal-defaults.el
+(personal-defaults-escape-in-term): New test.
+
+diff --git a/doc/emacs/misc.texi b/doc/emacs/misc.texi
+index 0e479a8..86aeddd 100644
+--- a/doc/emacs/misc.texi
++++ b/doc/emacs/misc.texi
+@@ -1749,6 +1749,11 @@ char mode.
+ Send a literal @kbd{C-c} to the sub-shell
+ (@code{term-interrupt-subjob}).
+ 
++@item @key{ESC}
++On graphical displays, send the character @acronym{ESC} to the
++sub-shell, so that the key works in programs such as @command{vi}.  Use
++@kbd{C-c C-j} first if you want to quit with this key.
++
+ @item C-c @var{char}
+ This is equivalent to @kbd{C-x @var{char}} in normal Emacs.  For
+ example, @kbd{C-c o} invokes the global binding of @kbd{C-x o}, which
+diff --git a/doc/emacs/trouble.texi b/doc/emacs/trouble.texi
+index 40d0213..b2c751a 100644
+--- a/doc/emacs/trouble.texi
++++ b/doc/emacs/trouble.texi
+@@ -113,8 +113,9 @@ recursive edit.
+ @findex keyboard-escape-quit
+ @kindex ESC ESC ESC
+   On graphical displays, the @key{ESC} key does the same as @kbd{C-g},
+-except that it cannot interrupt a command that is running.  What follows
+-applies to text terminals.
++except that it cannot interrupt a command that is running.  In the char
++mode of a terminal window, the key goes to the program that runs there
++(@pxref{Term Mode}).  What follows applies to text terminals.
+ 
+   The sequence @kbd{@key{ESC} @key{ESC} @key{ESC}}
+ (@code{keyboard-escape-quit}) can either quit or abort.  (We defined
+diff --git a/lisp/term.el b/lisp/term.el
+index 7969717..791631f 100644
+--- a/lisp/term.el
++++ b/lisp/term.el
+@@ -965,6 +965,8 @@ underlying shell."
+     ;; Added nearly all the 'gray keys' -mm
+ 
+     (define-key map [mouse-2] 'term-mouse-paste)
++    ;; Without this binding, the escape key would be the same as C-g.
++    (define-key map [escape] #'term-send-escape)
+     (define-key map [up] 'term-send-up)
+     (define-key map [down] 'term-send-down)
+     (define-key map [right] 'term-send-right)
+@@ -1451,6 +1453,7 @@ Entry to this mode runs the hooks on `term-mode-hook'."
+ ;; For my configuration it's definitely better \eOA but YMMV. -mm
+ ;; For example: vi works with \eOA while elm wants \e[A ...
+ ;; (terminfo: kcuu1, kcud1, kcuf1, kcub1, khome, kend, kpp, knp, kdch1, kbs)
++(defun term-send-escape () (interactive) (term-send-raw-string "\e"))
+ (defun term-send-up    () (interactive) (term-send-raw-string "\eOA"))
+ (defun term-send-down  () (interactive) (term-send-raw-string "\eOB"))
+ (defun term-send-right () (interactive) (term-send-raw-string "\eOC"))
+diff --git a/test/misc/test-personal-defaults.el b/test/misc/test-personal-defaults.el
+index f57018e..c506865 100644
+--- a/test/misc/test-personal-defaults.el
++++ b/test/misc/test-personal-defaults.el
+@@ -559,6 +559,23 @@ The new Emacs runs in a terminal of its own."
+               (should (if (< height lines) (= above 0)
+                         (<= 0 (- below above) 1))))))))))
+ 
++(ert-deftest personal-defaults-escape-in-term ()
++  "The escape key goes to the program that runs in a terminal window."
++  (require 'term)
++  (with-temp-buffer
++    (term-mode)
++    (use-local-map term-raw-map)
++    (let ((sent nil))
++      (cl-letf (((symbol-function 'term-send-raw-string)
++                 (lambda (string) (push string sent))))
++        (save-window-excursion
++          (set-window-buffer nil (current-buffer))
++          (execute-kbd-macro [escape])))
++      (should (equal sent '("\e")))
++      ;; In line mode, the key quits as in the rest of Emacs.
++      (use-local-map term-mode-map)
++      (should-not (key-binding [escape])))))
++
+ (provide 'test-personal-defaults)
+ 
+ ;;; test-personal-defaults.el ends here
