@@ -1,0 +1,118 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Stefan Monnier <monnier@iro.umontreal.ca>
+Date: Sat, 12 Sep 2026 09:53:10 -0400
+Subject: [PATCH] regex-emacs.c: Fix POSIX matching (bug#81818)
+
+* test/src/regex-emacs-tests.el (regex-tests-match)
+(regex-tests-TESTS): Add 'posix' parameter and use it to test the
+`'osix-string-match' function.
+
+* src/regex-emacs.c (forall_firstchar_1): Assume 'pend' is non-NULL
+and emit a bit more info if we abort.
+(mutually_exclusive_p): Pass the actual 'pend' rather than NULL.
+
+(cherry picked from commit 5f32925040e6800c4f51c86abf5f1c3124a4189c)
+
+diff --git a/src/regex-emacs.c b/src/regex-emacs.c
+index 996743d..f21e831 100644
+--- a/src/regex-emacs.c
++++ b/src/regex-emacs.c
+@@ -2869,6 +2869,7 @@ forall_firstchar_1 (re_char *p, re_char *pend,
+ {
+   eassert (p >= loop_beg);
+   eassert (p <= loop_end);
++  eassert (pend);
+ 
+   while (true)
+     {
+@@ -2877,6 +2878,11 @@ forall_firstchar_1 (re_char *p, re_char *pend,
+       int offset;
+ 
+       if (p == pend)
++        /* When the regexp is under construction, this can happen and
++           means we're jumping past the end of what we've alreay constructed.
++           After that, this should happen only for POSIX matches.
++           FIXME: We should probably introduce a 'posix_succeed'
++           sentinel like we have for non-POSIX matches.  */
+         return false;
+       else if (p == loop_end)
+         return true;
+@@ -3050,6 +3056,11 @@ forall_firstchar_1 (re_char *p, re_char *pend,
+             continue;
+ 
+           default:
++#if ENABLE_CHECKING
++	    fprintf (stderr,
++		     "FORALL_FIRSTCHAR: Impossible case %d at position %p <= %p!!\n",
++		     *p, p, pend);
++#endif
+             abort (); /* We have listed all the cases.  */
+           }
+       }
+@@ -4063,7 +4074,9 @@ mutually_exclusive_p (struct re_pattern_buffer *bufp, re_char *p1,
+ 		      re_char *p2)
+ {
+   struct mutexcl_data data = { bufp, p1, true };
+-  return forall_firstchar (bufp, p2, NULL, mutually_exclusive_one, &data);
++  eassert (bufp->used);
++  return forall_firstchar (bufp, p2, bufp->buffer + bufp->used,
++			   mutually_exclusive_one, &data);
+ }
+ 
+ /* Matching routines.  */
+diff --git a/test/src/regex-emacs-tests.el b/test/src/regex-emacs-tests.el
+index 4ccedbf..066e91c 100644
+--- a/test/src/regex-emacs-tests.el
++++ b/test/src/regex-emacs-tests.el
+@@ -252,7 +252,8 @@ on success"
+ 
+ 
+ 
+-(defun regex-tests-match (pattern string bounds-ref &optional substring-ref)
++(defun regex-tests-match ( pattern string bounds-ref
++                           &optional substring-ref posix)
+   "I match the given STRING against PATTERN.  I compare the
+ beginning/end of each group with their expected values.
+ BOUNDS-REF is a sequence [start-ref0 end-ref0 start-ref1 end-ref1
+@@ -272,7 +273,9 @@ on success"
+     (regex-tests-compare
+      string
+      (condition-case nil
+-         (if (string-match pattern string) nil 'search-failed)
++         (or (if posix (posix-string-match pattern string)
++               (string-match pattern string))
++             'search-failed)
+        (invalid-regexp 'compilation-failed))
+      bounds-ref substring-ref)))
+ 
+@@ -633,7 +636,7 @@ known/benign differences in behavior.")
+ ;;   | 0 | successful match      |
+ ;;   | 1 | failed match          |
+ ;;   | 2 | regcomp() should fail |
+-(defun regex-tests-TESTS ()
++(defun regex-tests-TESTS (&optional posix)
+   (let (failures)
+     (regex-tests-generic-line
+      ?# "TESTS" regex-tests-TESTS-whitelist
+@@ -647,7 +650,8 @@ known/benign differences in behavior.")
+                 (string  (match-string 3))
+                 (pattern (regex-tests-unextend (match-string 2))))
+ 
+-           (let ((msg (regex-tests-match pattern string nil (list what-failed))))
++           (let ((msg (regex-tests-match pattern string nil
++                                         (list what-failed) posix)))
+              (when msg
+                (setq failures
+                      (cons (format "line number %d: Regex '%s': %s"
+@@ -677,6 +681,11 @@ This evaluates the PTESTS test cases from glibc."
+ This evaluates the TESTS test cases from glibc."
+   (should-not (regex-tests-TESTS)))
+ 
++(ert-deftest regex-tests-posix ()
++  "Tests of the posix option of the regular expression engine.
++This evaluates the TESTS test cases from glibc using posix matching."
++  (should-not (regex-tests-TESTS 'posix)))
++
+ (ert-deftest regex-repeat-limit ()
+   "Test the #xFFFF repeat limit."
+   (should (string-match "\\`x\\{65535\\}" (make-string 65535 ?x)))

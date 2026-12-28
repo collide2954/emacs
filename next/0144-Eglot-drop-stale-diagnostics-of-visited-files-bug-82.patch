@@ -1,0 +1,29 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: =?UTF-8?q?Jo=C3=A3o=20T=C3=A1vora?= <joaotavora@gmail.com>
+Date: Sat, 12 Dec 2026 18:33:52 +0000
+Subject: [PATCH] Eglot: drop stale diagnostics of visited files (bug#82290)
+
+Some servers, like rust-analyzer, push diagnostics for unvisited files.
+Those lingered after actually visiting and receiving fresh diagnostics
+for the file, which is wrong.  If we then kill the buffer, and send a
+didClose to the server, the server is expected will send any such
+diagnostics again.  Presumably rust-analyzer does this.
+
+* lisp/progmodes/eglot.el (eglot--flymake-handle-push): Delete entry
+from flymake-list-only-diagnostics when file is visited.
+
+(cherry picked from commit 93fd5a4af1bcb103be767825f978e990106ed5fa)
+
+diff --git a/lisp/progmodes/eglot.el b/lisp/progmodes/eglot.el
+index e4b567a..fe306f8 100644
+--- a/lisp/progmodes/eglot.el
++++ b/lisp/progmodes/eglot.el
+@@ -3537,6 +3537,8 @@ object.  The originator of this \"push\" is usually either regular
+       (with-current-buffer buffer
+         (if (and version (/= version eglot--docver))
+             (cl-return-from eglot--flymake-handle-push))
++        ;; Forget diagnostics from before PATH was visited (bug#82290).
++        (setf (alist-get path flymake-list-only-diagnostics nil t #'equal) nil)
+         ;; if no explicit version received, assume it's current.
+         (setq version eglot--docver)
+         (funcall then diagnostics))

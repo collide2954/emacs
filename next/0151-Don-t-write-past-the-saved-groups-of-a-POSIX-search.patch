@@ -1,0 +1,25 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Brett Gilio <194427610+collide2954@users.noreply.github.com>
+Date: Mon, 28 Dec 2026 03:20:50 +0000
+Subject: [PATCH] Don't write past the saved groups of a POSIX search
+
+The array for the groups has room for 4 * N + 1 pointers, but the
+offsets of its parts needed one more.  A POSIX search that saved its best
+match so far wrote the end of the last group after the array.
+
+* src/regex-emacs.c (re_match_2_internal): Start REGEND one pointer
+earlier.  AddressSanitizer reports the fault in regex-tests-posix.
+
+diff --git a/src/regex-emacs.c b/src/regex-emacs.c
+index f21e831..f197a04 100644
+--- a/src/regex-emacs.c
++++ b/src/regex-emacs.c
+@@ -4565,7 +4565,7 @@ re_match_2_internal (struct re_pattern_buffer *bufp,
+   if (0 < re_nsub)
+     {
+       regstart = SAFE_ALLOCA ((re_nsub * 4 + 1) * sizeof *regstart);
+-      regend = regstart + num_regs;
++      regend = regstart + re_nsub;
+       best_regstart = regend + re_nsub;
+       best_regend = best_regstart + re_nsub;
+ 

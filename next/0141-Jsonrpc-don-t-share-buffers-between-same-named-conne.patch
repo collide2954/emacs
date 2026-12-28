@@ -1,0 +1,160 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: =?UTF-8?q?Jo=C3=A3o=20T=C3=A1vora?= <joaotavora@gmail.com>
+Date: Sat, 7 Nov 2026 22:12:59 +0000
+Subject: [PATCH] Jsonrpc: don't share buffers between same-named connections
+
+Buffers were found by name, so a new connection named like a live one
+took over its events and output buffers and killed its stderr buffer.
+Make fresh buffers instead.  Also, make sure to kill a dead connection's
+output buffer in the sentinel, else every reconnection under the same
+name leaks one.
+
+* lisp/jsonrpc.el (jsonrpc-events-buffer, jsonrpc--forwarding-buffer):
+Make a new buffer instead of reusing one by name.
+(initialize-instance): Likewise for the process buffer.  Don't kill a
+same-named stderr buffer.
+(jsonrpc--process-sentinel): Kill the process buffer.
+
+* test/lisp/jsonrpc-tests.el (same-name-connections-dont-share-buffers)
+(dead-connection-kills-process-buffer): New tests.
+
+(cherry picked from commit 17e8468321c538c6baebd743a19bef1d0447edc8)
+
+diff --git a/lisp/jsonrpc.el b/lisp/jsonrpc.el
+index babd928..1b6e712 100644
+--- a/lisp/jsonrpc.el
++++ b/lisp/jsonrpc.el
+@@ -244,7 +244,7 @@ JSONRPC message."
+     (if (buffer-live-p probe)
+         probe
+       (with-current-buffer
+-          (get-buffer-create (format "*%s events*" (jsonrpc-name connection)))
++          (generate-new-buffer (format "*%s events*" (jsonrpc-name connection)))
+         (jsonrpc-events-mode)
+         (setf (jsonrpc--events-buffer connection)
+               (current-buffer))))))
+@@ -592,13 +592,12 @@ connection object, called when the process dies.")
+ 
+ (cl-defmethod initialize-instance :after ((conn jsonrpc-process-connection) slots)
+   (cl-destructuring-bind (&key ((:process proc)) name &allow-other-keys) slots
+-    ;; FIXME: notice the undocumented bad coupling in the stderr
+-    ;; buffer name, it must be named exactly like this we expect when
+-    ;; calling `make-process'.  If there were a `set-process-stderr'
+-    ;; like there is `set-process-buffer' we wouldn't need this and
+-    ;; could use a pipe with a process filter instead of
+-    ;; `after-change-functions'.  Alternatively, we need a new initarg
+-    ;; (but maybe not a slot).
++    ;; FIXME: notice the undocumented bad coupling in the stderr buffer
++    ;; name, it must be named exactly like this we expect when calling
++    ;; `make-process'.  If there were a `set-process-stderr' like there
++    ;; is `set-process-buffer' we wouldn't need this and could use a
++    ;; pipe with a process filter instead of `after-change-functions'.
++    ;; Alternatively, we need a new initarg (but maybe not a slot).
+     (let* ((stderr-buffer-name (format "*%s stderr*" name))
+            (stderr-buffer (jsonrpc--forwarding-buffer stderr-buffer-name "[stderr] " conn))
+            (hidden-name (concat " " stderr-buffer-name)))
+@@ -611,12 +610,11 @@ connection object, called when the process dies.")
+                        (funcall proc conn))
+                    proc))
+       (with-current-buffer stderr-buffer
+-        (ignore-errors (kill-buffer hidden-name))
+-        (rename-buffer hidden-name)
++        (rename-buffer hidden-name t)
+         (setq buffer-read-only t))
+       (process-put proc 'jsonrpc-stderr stderr-buffer))
+     (setf (jsonrpc--process conn) proc)
+-    (set-process-buffer proc (get-buffer-create (format " *%s output*" name)))
++    (set-process-buffer proc (generate-new-buffer (format " *%s output*" name)))
+     (set-process-filter proc #'jsonrpc--process-filter)
+     (set-process-sentinel proc #'jsonrpc--process-sentinel)
+     (set-process-coding-system proc 'binary 'binary)
+@@ -786,6 +784,9 @@ Move point to end of buffer.")
+                 (jsonrpc--continuations connection))
+         (jsonrpc--message "Server exited with status %s" (process-exit-status proc))
+         (delete-process proc)
++        ;; Buffer is useless now, let's not leak it.
++        (when (buffer-live-p (process-buffer proc))
++          (kill-buffer (process-buffer proc)))
+         (when-let* ((p (slot-value connection '-autoport-inferior))) (delete-process p))
+         (funcall (jsonrpc--on-shutdown connection) connection)))))
+ 
+@@ -1184,10 +1185,8 @@ of the API instead.")
+   "Helper for `jsonrpc-process-connection' helpers.
+ Make a stderr buffer named NAME, forwarding lines prefixed by
+ PREFIX to CONN's events buffer."
+-  (with-current-buffer (get-buffer-create name)
++  (with-current-buffer (generate-new-buffer name)
+     (let ((inhibit-read-only t))
+-      (fundamental-mode)
+-      (erase-buffer)
+       (buffer-disable-undo)
+       (add-hook
+        'after-change-functions
+diff --git a/test/lisp/jsonrpc-tests.el b/test/lisp/jsonrpc-tests.el
+index 0c5ae42..b5db046 100644
+--- a/test/lisp/jsonrpc-tests.el
++++ b/test/lisp/jsonrpc-tests.el
+@@ -325,6 +325,63 @@ Vaguely similar to Julia's JETLS (bug#80623), but more complex."
+     (should-not warned)
+     (should (< elapsed 0.25))))
+ 
++(ert-deftest same-name-connections-dont-share-buffers ()
++  "Check two connections with the same name get separate buffers.
++Shutting one down leaves the other's buffers alone."
++  (skip-when (eq system-type 'windows-nt))
++  (skip-unless (executable-find "python3"))
++  (let* ((name "jsonrpc-same-name")
++         (script (expand-file-name "jsonrpc-resources/server-emacsrpc.py"
++                                   jsonrpc--test-dir))
++         (make-conn
++          (lambda ()
++            (jsonrpc-process-connection
++             :name name
++             :process
++             (lambda ()
++               (make-process
++                :name name :command (list "python3" script)
++                :connection-type 'pipe :noquery t
++                ;; The old handshake: find jsonrpc's stderr buffer by name.
++                :stderr (get-buffer-create (format "*%s stderr*" name)))))))
++         (a (funcall make-conn))
++         (b (funcall make-conn))
++         (buffers-of (lambda (conn)
++                       (list (process-buffer (jsonrpc--process conn))
++                             (jsonrpc-stderr-buffer conn)
++                             (jsonrpc-events-buffer conn)))))
++    (unwind-protect
++        (let ((a-buffers (funcall buffers-of a))
++              (b-buffers (funcall buffers-of b)))
++          (should (cl-every #'buffer-live-p (append a-buffers b-buffers)))
++          (should-not (cl-intersection a-buffers b-buffers))
++          (jsonrpc-notify a 'harakiri nil)
++          (jsonrpc-shutdown a t)
++          (should (cl-every #'buffer-live-p b-buffers))
++          (should (= 3 (jsonrpc-request b '+ [1 2] :timeout 3))))
++      (dolist (conn (list a b))
++        (when (jsonrpc-running-p conn)
++          (ignore-errors (jsonrpc-notify conn 'harakiri nil))
++          (jsonrpc-shutdown conn t))
++        (kill-buffer (jsonrpc-events-buffer conn))))))
++
++(ert-deftest dead-connection-kills-process-buffer ()
++  "A dead connection's process buffer dies even without CLEANUP.
++Otherwise every reconnection under the same name would leak one."
++  (skip-when (eq system-type 'windows-nt))
++  (let (output events)
++    (jsonrpc--with-python-fixture
++        ("jsonrpc-resources/server-harakiri.py" conn)
++      (setq output (process-buffer (jsonrpc--process conn))
++            events (jsonrpc-events-buffer conn))
++      (jsonrpc-notify conn 'harakiri nil)
++      (jsonrpc-shutdown conn)
++      (setq conn nil))
++    (unwind-protect
++        (progn (should-not (buffer-live-p output))
++               (should (buffer-live-p events)))
++      (kill-buffer events))))
++
+ (ert-deftest bug-82046-failed-send-cleans-up ()
+   (skip-when (eq system-type 'windows-nt))
+   (jsonrpc--with-python-fixture

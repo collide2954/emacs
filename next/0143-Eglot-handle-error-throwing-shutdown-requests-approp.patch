@@ -1,0 +1,197 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: =?UTF-8?q?Jo=C3=A3o=20T=C3=A1vora?= <joaotavora@gmail.com>
+Date: Fri, 30 Oct 2026 14:27:52 +0000
+Subject: [PATCH] Eglot: handle error-throwing shutdown requests appropriately
+
+'eglot-shutdown' gives the server only 1.5s to answer 'shutdown', and
+signals a timeout error in the not uncommon case that a server takes
+longer to answer.  This function will run (non-interactively) from
+'kill-buffer-hook' if 'eglot-autoshutdown' is non-nil and the last
+managed buffer dies.
+
+Having the error escape eglot-shutdown meant that 'kill-buffer' would be
+aborted, leaving the buffer alive and inconsistently managed: server
+down and minor mode's hooks never ran.  This affected at least the
+auto-shutdown logic and the eglot-shutdown-all case.
+
+Swallowing the error and messaging seems reasonable here, as there's not
+much we can/want to do about errors when saying goodbye to a server.
+Out of caution, I did decide to keep the 'ignore-errors' around
+'eglot-shutdown' used in other parts, since other non jsonrpc things can
+still potentially signal.
+
+* lisp/progmodes/eglot.el (eglot-shutdown): Demote jsonrpc-error from
+shutdown request.  Send exit only if server still running.
+
+* test/lisp/progmodes/eglot-resources/server-slow-shutdown.py: New file.
+
+* test/lisp/progmodes/eglot-tests.el (eglot--tests-connect): Accept
+list for SERVER.
+(eglot-test-auto-shutdown-unresponsive)
+(eglot-test-shutdown-unresponsive): New tests.
+
+Adapted to the code of this series, where eglot-shutdown still kills the
+events buffer itself.  The new test server needs two functions from commit
+7f82cac7, so test/lisp/jsonrpc-resources/common.py gets them here.
+
+(cherry picked from commit c6afde6ed51111b9f95381d1e6ef28757821ffdc)
+
+diff --git a/lisp/progmodes/eglot.el b/lisp/progmodes/eglot.el
+index 1c3b898..e4b567a 100644
+--- a/lisp/progmodes/eglot.el
++++ b/lisp/progmodes/eglot.el
+@@ -1453,8 +1453,15 @@ SERVER."
+   (unwind-protect
+       (progn
+         (setf (eglot--shutdown-requested server) t)
+-        (eglot--request server :shutdown :jsonrpc-omit :timeout (or timeout 1.5))
+-        (jsonrpc-notify server :exit eglot--{}))
++        (condition-case oops
++            (eglot--request server :shutdown :jsonrpc-omit
++                            :timeout (or timeout 1.5))
++          (jsonrpc-error
++           (eglot--message "%s overstayed its welcome: %s"
++                           (jsonrpc-name server)
++                           (alist-get 'jsonrpc-error-message (cddr oops)))))
++        (when (jsonrpc-running-p server)
++          (jsonrpc-notify server :exit eglot--{})))
+     ;; Now ask jsonrpc.el to shut down the server.
+     (jsonrpc-shutdown server (not preserve-buffers))
+     (unless preserve-buffers (kill-buffer (jsonrpc-events-buffer server)))))
+diff --git a/test/lisp/jsonrpc-resources/common.py b/test/lisp/jsonrpc-resources/common.py
+index 7b103ab..269b095 100644
+--- a/test/lisp/jsonrpc-resources/common.py
++++ b/test/lisp/jsonrpc-resources/common.py
+@@ -27,6 +27,13 @@ def write_msg(msg):
+     )
+     sys.stdout.buffer.flush()
+ 
++def reply(msg, result):
++    write_msg({'jsonrpc': '2.0', 'id': msg['id'], 'result': result})
++
++def reply_error(msg, code, message):
++    write_msg({'jsonrpc': '2.0', 'id': msg['id'],
++               'error': {'code': code, 'message': message}})
++
+ def log(text):
+     """Write a log line to stderr."""
+     print(f'[test-server] {text}', file=sys.stderr, flush=True)
+diff --git a/test/lisp/progmodes/eglot-resources/server-slow-shutdown.py b/test/lisp/progmodes/eglot-resources/server-slow-shutdown.py
+new file mode 100755
+index 0000000..b0ea636
+--- /dev/null
++++ b/test/lisp/progmodes/eglot-resources/server-slow-shutdown.py
+@@ -0,0 +1,43 @@
++#!/usr/bin/env python3
++"""Toy LSP server for testing Eglot's shutdown.
++
++  --shutdown-delay N   Sleep N seconds before replying to 'shutdown'.
++  --ignore-shutdown    Never reply to 'shutdown'.
++  --ignore-exit        Don't exit on the 'exit' notification.
++"""
++import argparse
++import os
++import sys
++import time
++
++sys.path.insert(0, os.path.join(os.path.dirname(__file__),
++                                '..', '..', 'jsonrpc-resources'))
++from common import read_msg, log, reply, reply_error
++
++
++def main():
++    parser = argparse.ArgumentParser()
++    parser.add_argument('--shutdown-delay', type=float, default=0)
++    parser.add_argument('--ignore-shutdown', action='store_true')
++    parser.add_argument('--ignore-exit', action='store_true')
++    args = parser.parse_args()
++    while (msg := read_msg()) is not None:
++        method = msg.get('method')
++        log(f'<- {method or "(response)"} id={msg.get("id")}')
++        if method == 'initialize':
++            reply(msg, {'capabilities': {}})
++        elif method == 'shutdown':
++            if args.ignore_shutdown:
++                continue
++            time.sleep(args.shutdown_delay)
++            reply(msg, None)
++        elif method == 'exit':
++            if not args.ignore_exit:
++                break
++        elif 'id' in msg and method:
++            reply_error(msg, -32601, f'{method} not supported')
++    log('exiting')
++
++
++if __name__ == '__main__':
++    main()
+diff --git a/test/lisp/progmodes/eglot-tests.el b/test/lisp/progmodes/eglot-tests.el
+index 79132d7..86c97d7 100644
+--- a/test/lisp/progmodes/eglot-tests.el
++++ b/test/lisp/progmodes/eglot-tests.el
+@@ -300,7 +300,8 @@ directory hierarchy."
+          (eglot-sync-connect t)
+          (eglot-connect-timeout timeout)
+          (eglot-server-programs
+-          (if server `((,major-mode . ,(split-string server)))
++          (if server `((,major-mode . ,(if (consp server) server
++                                         (split-string server))))
+             eglot-server-programs)))
+     (apply #'eglot--connect (eglot--guess-contact))))
+ 
+@@ -376,6 +377,55 @@ directory hierarchy."
+         (let ((eglot-autoshutdown t)) (kill-buffer buffer))
+         (should (not (jsonrpc-running-p server)))))))
+ 
++(ert-deftest eglot-test-auto-shutdown-unresponsive ()
++  "Kill last buffer of a server that never answers `shutdown'."
++  (skip-unless (executable-find "python3"))
++  (skip-unless (file-exists-p (ert-resource-file "server-slow-shutdown.py")))
++  (let (server
++        buffer)
++    (eglot--with-fixture
++        `(("project" . (("thingy.txt" . "bla"))))
++      (with-current-buffer
++          (setq buffer (eglot--find-file-noselect "project/thingy.txt"))
++        (prog-mode)
++        (should (setq server
++                      (eglot--tests-connect
++                       :server `("python3"
++                                 ,(ert-resource-file "server-slow-shutdown.py")
++                                 "--ignore-shutdown"))))
++        (should (eglot-current-server))
++        ;; The `shutdown' timeout doesn't prevent killing the buffer
++        ;; and the server.
++        (let ((eglot-autoshutdown t)) (kill-buffer buffer))
++        (should-not (buffer-live-p buffer))
++        (should-not (jsonrpc-running-p server))))))
++
++(ert-deftest eglot-test-shutdown-unresponsive ()
++  "\[eglot-shutdown] a server that never answers `shutdown'."
++  (skip-unless (executable-find "python3"))
++  (skip-unless (file-exists-p (ert-resource-file "server-slow-shutdown.py")))
++  (let (server buffers)
++    (eglot--with-fixture
++        `(("project" . (("thingy.txt" . "bla"))))
++      (with-current-buffer (eglot--find-file-noselect "project/thingy.txt")
++        (prog-mode)
++        (should (setq server
++                      (eglot--tests-connect
++                       :server `("python3"
++                                 ,(ert-resource-file "server-slow-shutdown.py")
++                                 "--ignore-shutdown"))))
++        (setq buffers (list (jsonrpc-events-buffer server)
++                            (jsonrpc-stderr-buffer server)))
++        ;; A timeout is a `jsonrpc-error', not some random error...
++        (should-error (eglot--request server :shutdown nil :timeout 0.1)
++                      :type 'jsonrpc-error)
++        ;; ...which `eglot-shutdown' demotes, shutting down anyway.
++        (eglot-shutdown server nil 0.2)
++        (should-not (jsonrpc-running-p server))
++        (should-not (memq server (gethash (eglot--project server)
++                                          eglot--servers-by-project)))
++        (should-not (cl-some #'buffer-live-p buffers))))))
++
+ (ert-deftest eglot-test-auto-reconnect ()
+   "Start a server.  Kill it.  Watch it reconnect."
+   (skip-unless (executable-find "clangd"))

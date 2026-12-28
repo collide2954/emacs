@@ -1,0 +1,25 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: =?UTF-8?q?Jo=C3=A3o=20T=C3=A1vora?= <joaotavora@gmail.com>
+Date: Fri, 30 Oct 2026 14:27:52 +0000
+Subject: [PATCH] Eglot: don't choke on request timeouts
+
+Timeouts are JSONRPC errros with no error code, so 'eglot--request'
+signaled wrong-type-argument instead of the original jsonrpc-error.
+
+* lisp/progmodes/eglot.el (eglot--request): Use eql, not zerop.
+
+(cherry picked from commit 48c2c12f22a5b447c14d1d638df63a02d6184d7d)
+
+diff --git a/lisp/progmodes/eglot.el b/lisp/progmodes/eglot.el
+index fb28819..1c3b898 100644
+--- a/lisp/progmodes/eglot.el
++++ b/lisp/progmodes/eglot.el
+@@ -2060,7 +2060,7 @@ Unless IMMEDIATE, send pending changes before making request."
+                          :cancel-on-input-retval cancel-on-input-retval)
+       (jsonrpc-error
+        (let* ((data (cddr oops)) (ec (alist-get 'jsonrpc-error-code data)))
+-         (if (zerop ec) (eglot--message (alist-get 'jsonrpc-error-message data))
++         (if (eql ec 0) (eglot--message (alist-get 'jsonrpc-error-message data))
+            (signal 'jsonrpc-error (cdr oops))))))))
+ 
+ (defvar-local eglot--inflight-async-requests nil

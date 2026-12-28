@@ -1,0 +1,54 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Andrea Alberti <a.alberti82@gmail.com>
+Date: Mon, 7 Sep 2026 09:10:25 +0200
+Subject: [PATCH] markdown-ts-mode: Fix bracketed link destinations (bug#81797)
+
+The optional '<...>' delimiters were kept in the text of the
+'link_destination' node used to build the link button and to find the
+image, so 'find-file' got the literal "<my file.md>", the scheme test
+never matched a URL, and 'file-exists-p' failed.
+
+* lisp/textmodes/markdown-ts-mode.el
+(markdown-ts--unbracket-destination): New function.
+(markdown-ts--make-link-button, markdown-ts--fontify-image): Use it.
+
+(cherry picked from commit 8bb9afea8066493f5f5b4c7d6be1ee7741a9f4de)
+
+diff --git a/lisp/textmodes/markdown-ts-mode.el b/lisp/textmodes/markdown-ts-mode.el
+index 3e2d799..9dbfaad 100644
+--- a/lisp/textmodes/markdown-ts-mode.el
++++ b/lisp/textmodes/markdown-ts-mode.el
+@@ -888,6 +888,13 @@ OVERRIDE, START, and END are passed through to
+ 
+ (defvar url-mail-command) ; url/url-vars.el
+ 
++(defun markdown-ts--unbracket-destination (url)
++  "Return URL without CommonMark's optional `<...>' wrapper."
++  ;; Only when both delimiters are there, so `[a](foo>)' is left alone."
++  (if (and (string-prefix-p "<" url) (string-suffix-p ">" url))
++      (substring url 1 -1)
++    url))
++
+ (defun markdown-ts--make-link-button (beg end url)
+   "Make the region from BEG to END a clickable button for URL.
+ For mailto: URIs, use `url-mail-command'.  For other schemes
+@@ -902,7 +909,8 @@ list with a single `markdown-ts-link', clobbering an enclosing
+ heading face."
+   ;; NOTE: URI scheme and host name are case-insensitive per RFC 3986
+   ;; and RFC 7230.
+-  (let ((case-fold-search nil))
++  (let ((url (markdown-ts--unbracket-destination url))
++        (case-fold-search nil))
+     (make-text-button beg end
+                       'action (lambda (_button)
+                                 (cond
+@@ -1717,7 +1725,8 @@ Remote images are controlled by
+                ;; with the folded display.
+                (not (markdown-ts--outline-invisible-p node-start)))
+       (let* ((dest (treesit-search-subtree node "\\`link_destination\\'"))
+-             (url (and dest (treesit-node-text dest t)))
++             (url (and dest (markdown-ts--unbracket-destination
++                             (treesit-node-text dest t))))
+              (remotep (and url (string-match-p "\\`https?://" url)))
+              (displayable
+               (when url

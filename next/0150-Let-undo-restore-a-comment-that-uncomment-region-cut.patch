@@ -1,0 +1,79 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Brett Gilio <194427610+collide2954@users.noreply.github.com>
+Date: Mon, 28 Dec 2026 03:16:33 +0000
+Subject: [PATCH] Let undo restore a comment that uncomment-region cut in two
+
+If the region ended inside a comment, uncomment-region also changed text
+after the region.  combine-change-calls did not expect that, so undo
+stopped with an error.
+
+* lisp/newcomment.el (uncomment-region--last-comment-end): New function.
+(uncomment-region-default): Use it to announce all changes.
+* test/lisp/newcomment-tests.el (test-uncomment-region-undo): New test.
+
+diff --git a/lisp/newcomment.el b/lisp/newcomment.el
+index 1f8a38b..e52cf84 100644
+--- a/lisp/newcomment.el
++++ b/lisp/newcomment.el
+@@ -1036,12 +1036,32 @@ This function is the default value of `uncomment-region-function'."
+               (delete-char (- (skip-chars-backward " " slim)))))))))
+   (set-marker end nil))
+ 
++(defun uncomment-region--last-comment-end (beg end)
++  "Return the end of the last comment that starts between BEG and END.
++Return BEG if there is none."
++  (save-excursion
++    (goto-char beg)
++    (let ((last beg)
++          start)
++      (while (and (< (point) end)
++                  (setq start (comment-search-forward end t)))
++        (goto-char start)
++        (if (comment-forward)
++            (setq last (point))
++          ;; Allow non-terminated comments.
++          (setq last (goto-char (point-max)))))
++      last)))
++
+ (defun uncomment-region-default (beg end &optional arg)
+   "Uncomment each line in the BEG .. END region.
+ The numeric prefix ARG can specify a number of chars to remove from the
+ comment markers."
+   (if comment-combine-change-calls
+-      (combine-change-calls beg end (uncomment-region-default-1 beg end arg))
++      (combine-change-calls beg
++          ;; A comment that starts before END changes as a whole, also
++          ;; after END.  Ensure the next argument is after all changes.
++          (max end (uncomment-region--last-comment-end beg end))
++        (uncomment-region-default-1 beg end arg))
+     (uncomment-region-default-1 beg end arg)))
+ 
+ 
+diff --git a/test/lisp/newcomment-tests.el b/test/lisp/newcomment-tests.el
+index bef3651..8697f4d 100644
+--- a/test/lisp/newcomment-tests.el
++++ b/test/lisp/newcomment-tests.el
+@@ -36,4 +36,23 @@
+               (uncomment-region (point-min) (point-max))
+               (buffer-string))))))
+ 
++(ert-deftest test-uncomment-region-undo ()
++  "Undo works if the region ends inside a comment or its delimiter."
++  (dolist (case '((emacs-lisp-mode ";; foo\n;; bar\n")
++                  (c-mode "/* foo */ a;\n/* b\n * c */\n")
++                  (sh-mode "## foo\n# bar")))
++    (let ((text (nth 1 case)))
++      (dotimes (i (length text))
++        (dolist (arg '(nil 1))
++          (with-temp-buffer
++            (funcall (nth 0 case))
++            (insert text)
++            (buffer-enable-undo)
++            (ignore-errors
++              (uncomment-region (point-min) (+ (point-min) i 1) arg))
++            (let ((list buffer-undo-list))
++              (while list
++                (setq list (primitive-undo 1 list))))
++            (should (equal (buffer-string) text))))))))
++
+ ;;; newcomment-tests.el ends here

@@ -1,0 +1,82 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: arthur <arthur.miller@live.com>
+Date: Sat, 21 Nov 2026 07:24:36 +0100
+Subject: [PATCH] Fix copy-file onto itself emptying the file
+
+Since ffd65be2277 (2025-01-22) an existing output file was opened
+with O_TRUNC, which empties it before we find out that it is also
+the input file.  (copy-file F F t) signaled the error but F was
+already empty.
+* src/fileio.c (Fcopy_file): Open an existing output without
+O_TRUNC.  After the check that input and output are different
+files, truncate the output if it is a regular file.
+* test/src/fileio-tests.el (fileio-tests--copy-file-to-itself)
+(fileio-tests--copy-file-replaces-longer-file): New tests.
+
+(cherry picked from commit c3e7d91dca29f3deff02e02ecf95e6b20c867263)
+
+diff --git a/src/fileio.c b/src/fileio.c
+index eb64b59..940dc71 100644
+--- a/src/fileio.c
++++ b/src/fileio.c
+@@ -2386,7 +2386,9 @@ permissions.  */)
+ 	barf_or_query_if_file_exists (newname, true, "copy to it",
+ 				      FIXNUMP (ok_if_already_exists), false);
+       already_exists = true;
+-      ofd = emacs_open (SSDATA (encoded_newname), O_WRONLY | O_TRUNC, 0);
++      /* Do not use O_TRUNC here: if the output is also the input,
++	 that would empty it before we notice.  Truncate below.  */
++      ofd = emacs_open (SSDATA (encoded_newname), O_WRONLY, 0);
+     }
+   if (ofd < 0)
+     report_file_error ("Opening output file", newname);
+@@ -2401,6 +2403,8 @@ permissions.  */)
+       if (st.st_dev == out_st.st_dev && st.st_ino == out_st.st_ino)
+ 	report_file_errno ("Input and output files are the same",
+ 			   list2 (file, newname), 0);
++      if (S_ISREG (out_st.st_mode) && ftruncate (ofd, 0) != 0)
++	report_file_error ("Truncating output file", newname);
+     }
+ 
+   maybe_quit ();
+diff --git a/test/src/fileio-tests.el b/test/src/fileio-tests.el
+index 2c27ef3..77ff6b1 100644
+--- a/test/src/fileio-tests.el
++++ b/test/src/fileio-tests.el
+@@ -278,4 +278,36 @@ Also check that an encoding error can appear in a symlink."
+       (should asked))))
+ 
+ 
++(ert-deftest fileio-tests--copy-file-to-itself ()
++  "Copying a file onto itself is an error and leaves the file alone."
++  (ert-with-temp-file file
++    :text "contents"
++    (should-error (copy-file file file t) :type 'file-error)
++    (should (equal (with-temp-buffer
++                     (insert-file-contents-literally file)
++                     (buffer-string))
++                   "contents"))
++    ;; The same goes for another name of the same file.
++    (ert-with-temp-file link
++      :suffix "-link"
++      (delete-file link)
++      (add-name-to-file file link)
++      (should-error (copy-file file link t) :type 'file-error)
++      (should (equal (with-temp-buffer
++                       (insert-file-contents-literally file)
++                       (buffer-string))
++                     "contents")))))
++
++(ert-deftest fileio-tests--copy-file-replaces-longer-file ()
++  "Copying over a longer file leaves only the new contents."
++  (ert-with-temp-file from
++    :text "new"
++    (ert-with-temp-file to
++      :text "old and longer"
++      (copy-file from to t)
++      (should (equal (with-temp-buffer
++                       (insert-file-contents-literally to)
++                       (buffer-string))
++                     "new")))))
++
+ ;;; fileio-tests.el ends here

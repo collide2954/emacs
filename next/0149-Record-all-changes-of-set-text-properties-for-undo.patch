@@ -1,0 +1,93 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Brett Gilio <194427610+collide2954@users.noreply.github.com>
+Date: Mon, 28 Dec 2026 03:16:33 +0000
+Subject: [PATCH] Record all changes of set-text-properties for undo
+
+If the text began or ended inside a stretch with the same properties, the
+removed properties were not in the undo list, so undo did not restore
+them.
+
+* src/textprop.c (set_text_properties): Split the intervals at both ends
+and keep their properties, before set_text_properties_1 records the
+change.
+* test/src/textprop-tests.el (textprop-tests-set-text-properties-undo)
+(textprop-tests-insert-undo): New tests.
+
+diff --git a/src/textprop.c b/src/textprop.c
+index 8032df7..2c3f18c 100644
+--- a/src/textprop.c
++++ b/src/textprop.c
+@@ -1452,6 +1452,28 @@ set_text_properties (Lisp_Object start, Lisp_Object end, Lisp_Object properties,
+ 	}
+     }
+ 
++  if (BUFFERP (object) && !NILP (coherent_change_p))
++    {
++      /* A split leaves the new interval without properties, so that
++	 set_text_properties_1 would not record for undo which ones it
++	 removes there.  Hence split at START and END here, and copy the
++	 properties.  An insertion clears the properties of the new text
++	 with set_text_properties_1 too, and must not record that.  */
++      ptrdiff_t s = XFIXNUM (start), e = XFIXNUM (end);
++      if (i->position != s)
++	{
++	  INTERVAL before = i;
++	  i = split_interval_right (before, s - before->position);
++	  copy_properties (before, i);
++	}
++      INTERVAL last = find_interval (buffer_intervals (XBUFFER (object)), e);
++      if (last->position < e && e < last->position + LENGTH (last))
++	{
++	  INTERVAL after = split_interval_right (last, e - last->position);
++	  copy_properties (last, after);
++	}
++    }
++
+   set_text_properties_1 (start, end, properties, object, i);
+ 
+   if (BUFFERP (object) && !NILP (coherent_change_p))
+diff --git a/test/src/textprop-tests.el b/test/src/textprop-tests.el
+index ee79591..96500ad 100644
+--- a/test/src/textprop-tests.el
++++ b/test/src/textprop-tests.el
+@@ -68,6 +68,40 @@
+     (should (and (equal-including-properties (pop stack) string)
+ 		 (null stack)))))
+ 
++(ert-deftest textprop-tests-set-text-properties-undo ()
++  "Undo restores what `set-text-properties' removes from part of a text."
++  (let ((text (concat (propertize "abcdef" 'my-prop 1)
++                      "xyz"
++                      (propertize "uvw" 'my-prop 2 'other t))))
++    (dolist (new '(nil (my-prop 3) (another 4)))
++      (dotimes (beg (length text))
++        (dotimes (len (- (length text) beg))
++          (with-temp-buffer
++            (insert text)
++            (buffer-enable-undo)
++            (set-text-properties (1+ beg) (+ beg len 2) new)
++            (should (equal-including-properties
++                     (buffer-substring (+ beg 1) (+ beg len 2))
++                     (apply #'propertize
++                            (substring-no-properties text beg (+ beg len 1))
++                            new)))
++            (primitive-undo 1 buffer-undo-list)
++            (dotimes (i (length text))
++              (dolist (prop '(my-prop other another))
++                (should (eq (get-text-property (1+ i) prop)
++                            (get-text-property i prop text)))))))))))
++
++(ert-deftest textprop-tests-insert-undo ()
++  "Insertion next to text with properties records only the insertion."
++  (with-temp-buffer
++    (insert (propertize "abcdef" 'my-prop 1) "xyz")
++    (buffer-enable-undo)
++    (setq buffer-undo-list nil)
++    (goto-char 4)
++    (insert "Q")
++    (should (equal buffer-undo-list '((4 . 5))))
++    (should-not (text-properties-at 4))))
++
+ (ert-deftest textprop-interval-immutability ()
+   "Test modification of text with properties affecting mutability."
+   (let ((template (concat

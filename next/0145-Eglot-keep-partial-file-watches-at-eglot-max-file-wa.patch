@@ -1,0 +1,45 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: =?UTF-8?q?Jo=C3=A3o=20T=C3=A1vora?= <joaotavora@gmail.com>
+Date: Sun, 8 Nov 2026 23:43:05 +0000
+Subject: [PATCH] Eglot: keep partial file watches at eglot-max-file-watches
+ (bug#81363)
+
+Erroring out of the registration dropped all of its watches, and some
+servers, like pyright, exit when registration fails.  Matches what the
+variable's docstring already promises.
+
+* lisp/progmodes/eglot.el (eglot--watch-globs): Warn once and stop
+adding watches instead of signaling jsonrpc-error.
+
+(cherry picked from commit e09a7202764bd544b732abe643ee195252656971)
+
+diff --git a/lisp/progmodes/eglot.el b/lisp/progmodes/eglot.el
+index fe306f8..e50b312 100644
+--- a/lisp/progmodes/eglot.el
++++ b/lisp/progmodes/eglot.el
+@@ -4905,11 +4905,12 @@ happens to be inside or matching the project root."
+          (cond ((not (file-readable-p subdir)))
+                ((and eglot-max-file-watches
+                      (>= watch-count eglot-max-file-watches))
++                ;; Keep partial watches.  Erroring out would lose all
++                ;; of them, and some servers exit on a failed
++                ;; registration (bug#81363).  Return nil to stop caller.
+                 (eglot--warn "Reached `eglot-max-file-watches' limit of %d, \
+ not watching some directories" eglot-max-file-watches)
+-                ;; Could `(setq success t)' here to keep partial watches.
+-                (jsonrpc-error "Reached `eglot-max-file-watches' limit of %d"
+-                               eglot-max-file-watches))
++                nil)
+                (t
+                 (push (file-notify-add-watch subdir '(change) #'handle-event)
+                       (gethash id (eglot--file-watches server)))
+@@ -4919,7 +4920,8 @@ not watching some directories" eglot-max-file-watches)
+                      (condition-case _ (subdirs-using-find)
+                        (error (subdirs-using-project))))))
+       (unwind-protect
+-          (cl-loop for sd in subdirs do (add-watch sd) finally (setq success t))
++          (cl-loop for sd in subdirs while (add-watch sd)
++                   finally (setq success t))
+         (unless success
+           (eglot-unregister-capability server 'workspace/didChangeWatchedFiles id))))))
+ 
