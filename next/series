@@ -1,0 +1,3 @@
+0167-Fix-drawing-of-canvas-images-in-Cairo-builds.patch
+0168-Fix-blurry-images-on-HiDPI-displays-in-Cairo-bug-824.patch
+0169-Don-t-draw-a-dark-line-around-scaled-images.patch

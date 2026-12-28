@@ -1,0 +1,42 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Brett Gilio <194427610+collide2954@users.noreply.github.com>
+Date: Mon, 28 Dec 2026 06:52:15 +0000
+Subject: [PATCH 169/169] Don't draw a dark line around scaled images
+
+Cairo mixes the pixels at the edge of a scaled image with those outside
+it, which are transparent black by default.  This showed around each
+image on a display with a scale of 200%.
+
+* src/image.c (cr_put_image_to_cr_data):
+* src/pgtkterm.c (pgtk_cr_draw_image): Repeat the pixels at the edge.
+
+diff --git a/src/image.c b/src/image.c
+index a4a6ef4..e4fda6b 100644
+--- a/src/image.c
++++ b/src/image.c
+@@ -346,6 +346,11 @@ cr_put_image_to_cr_data (struct frame *f, struct image *img)
+ 	  cairo_pattern_destroy (img->cr_data);
+ 	}
+ 
++      /* A scaled image mixes the pixels at its edge with those outside
++	 it.  By default these are transparent black, which shows as a
++	 dark line around the image.  */
++      cairo_pattern_set_extend (pattern, CAIRO_EXTEND_PAD);
++
+       cairo_surface_destroy (surface);
+       cairo_pattern_get_surface (pattern, &surface);
+ 
+diff --git a/src/pgtkterm.c b/src/pgtkterm.c
+index f968761..cce9f6d 100644
+--- a/src/pgtkterm.c
++++ b/src/pgtkterm.c
+@@ -2251,6 +2251,9 @@ pgtk_cr_draw_image (struct frame *f, Emacs_GC *gc, cairo_pattern_t *image,
+       else
+ 	cairo_set_source (cr, image);
+ 
++      /* The scale of the display can be a fraction, so do the same here
++	 as in cr_put_image_to_cr_data.  */
++      cairo_pattern_set_extend (cairo_get_source (cr), CAIRO_EXTEND_PAD);
+       cairo_fill (cr);
+     }
+   else

@@ -1,0 +1,69 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Patryk Wychowaniec <pwychowaniec@pm.me>
+Date: Sat, 26 Dec 2026 20:48:26 +0100
+Subject: [PATCH 168/169] Fix blurry images on HiDPI displays in Cairo
+ (bug#82451)
+
+* src/image.c (cr_put_image_to_cr_data): Accept the frame as
+an additional argument; callers adjusted.  Add the missing
+multiplication by frame's scale and a call to
+'cairo_surface_set_device_scale'.
+
+(cherry picked from commit dcccf4892ded6866f978adcf503d03e1a5dd5dce)
+
+diff --git a/src/image.c b/src/image.c
+index b2b3d78..a4a6ef4 100644
+--- a/src/image.c
++++ b/src/image.c
+@@ -327,7 +327,7 @@ cr_create_surface_from_pix_containers (Emacs_Pix_Container pimg,
+ }
+ 
+ static void
+-cr_put_image_to_cr_data (struct image *img)
++cr_put_image_to_cr_data (struct frame *f, struct image *img)
+ {
+   cairo_pattern_t *pattern = NULL;
+   cairo_surface_t *surface = cr_create_surface_from_pix_containers (img->pixmap,
+@@ -357,14 +357,28 @@ cr_put_image_to_cr_data (struct image *img)
+ 
+       cairo_format_t format = cairo_image_surface_get_format (surface);
+ 
++      double scale = ceil (FRAME_SCALE_FACTOR (f));
++
+       surface = cairo_surface_create_similar_image (surface, format,
+-						    img->width, img->height);
++						    img->width * scale,
++						    img->height * scale);
+ 
+-      cairo_t *cr = cairo_create (surface);
++      if (cairo_surface_status (surface) != CAIRO_STATUS_SUCCESS)
++	{
++	  /* E.g. too large; draw the pattern directly instead.  */
++	  cairo_surface_destroy (surface);
++	  surface = NULL;
++	}
++      else
++	{
++	  cairo_surface_set_device_scale (surface, scale, scale);
++
++	  cairo_t *cr = cairo_create (surface);
+ 
+-      cairo_set_source (cr, pattern);
+-      cairo_paint (cr);
+-      cairo_destroy (cr);
++	  cairo_set_source (cr, pattern);
++	  cairo_paint (cr);
++	  cairo_destroy (cr);
++	}
+     }
+ 
+   if (img->cr_surface)
+@@ -1886,7 +1900,7 @@ prepare_image_for_display (struct frame *f, struct image *img)
+ 	     we have img->pixmap->data/img->mask->data.  */
+ 	  IMAGE_BACKGROUND (img, f, img->pixmap);
+ 	  IMAGE_BACKGROUND_TRANSPARENT (img, f, img->mask);
+-	  cr_put_image_to_cr_data (img);
++	  cr_put_image_to_cr_data (f, img);
+ 	  if (img->cr_data == NULL)
+ 	    {
+ 	      img->load_failed_p = 1;
