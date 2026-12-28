@@ -8,6 +8,7 @@ This branch has a series of patches and no source of Emacs. A script applies the
 | `release` | The tag of the release and its commit |
 | `patches/*.patch` | One change in each file, with its author |
 | `patches/series` | The order of the patches |
+| `release.sh` | Checks the tag of the release and the list of patches |
 | `source.sh` | Writes the release into a new folder and applies the series |
 | `packaging` | The build and the test of the RPM package |
 
