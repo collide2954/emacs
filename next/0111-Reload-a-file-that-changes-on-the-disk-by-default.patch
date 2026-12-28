@@ -1,0 +1,108 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Brett Gilio <194427610+collide2954@users.noreply.github.com>
+Date: Mon, 28 Dec 2026 01:10:06 +0000
+Subject: [PATCH] Reload a file that changes on the disk by default
+
+
+diff --git a/doc/emacs/files.texi b/doc/emacs/files.texi
+index c271da1..cc9b865 100644
+--- a/doc/emacs/files.texi
++++ b/doc/emacs/files.texi
+@@ -1271,11 +1271,11 @@ tramp, The Tramp Manual}.
+ @findex auto-revert-tail-mode
+ 
+   A buffer can get out of sync with respect to its visited file on
+-disk if that file is changed by another program.  To keep it up to
+-date, you can enable Auto Revert mode by typing @kbd{M-x auto-revert-mode}.
+-This automatically reverts the buffer when its visited file changes on
+-disk.  To do the same for all file buffers, type
+-@kbd{M-x global-auto-revert-mode} to enable Global Auto Revert mode.
++disk if that file is changed by another program.  Global Auto Revert
++mode, which is enabled by default, keeps all file buffers up to date: it
++automatically reverts a buffer when its visited file changes on disk.
++To disable it, type @kbd{M-x global-auto-revert-mode}.  You can then do
++the same for one buffer with @kbd{M-x auto-revert-mode}.
+ 
+   Auto Revert will not revert a buffer if it has unsaved changes, or if
+ its file on disk is deleted or renamed.
+diff --git a/lisp/startup.el b/lisp/startup.el
+index d1e7446..4b8d4b9 100644
+--- a/lisp/startup.el
++++ b/lisp/startup.el
+@@ -1601,7 +1601,8 @@ please check its value")
+ 
+   ;; Before the init file, so that the init file can turn it off.
+   (unless noninteractive
+-    (pixel-scroll-precision-mode))
++    (pixel-scroll-precision-mode)
++    (global-auto-revert-mode))
+ 
+   (run-hooks 'before-init-hook)
+ 
+diff --git a/test/misc/test-personal-defaults.el b/test/misc/test-personal-defaults.el
+index e9f302b..a8e013d 100644
+--- a/test/misc/test-personal-defaults.el
++++ b/test/misc/test-personal-defaults.el
+@@ -18,6 +18,7 @@
+ ;;; Code:
+ 
+ (require 'ert)
++(require 'ert-x)
+ (require 'pixel-scroll)
+ (require 'cl-lib)
+ 
+@@ -211,6 +212,54 @@
+                         ts-mode
+                       usual)))))))
+ 
++(defun personal-defaults--in-new-emacs (form)
++  "Return the value of FORM in a new interactive Emacs without an init file.
++The new Emacs runs in a terminal of its own."
++  (ert-with-temp-file result
++    (let* ((process-environment (cons "TERM=xterm" process-environment))
++           (process-connection-type 'pty)
++           (process
++            (start-process
++             "new-emacs" nil (expand-file-name invocation-name invocation-directory)
++             "-Q" "-nw" "--eval"
++             (prin1-to-string
++              `(run-at-time 0 nil
++                            (lambda ()
++                              (let ((value ,form))
++                                (with-temp-file ,result (prin1 value (current-buffer)))
++                                (kill-emacs))))))))
++      (set-process-query-on-exit-flag process nil)
++      (set-process-window-size process 24 80)
++      (with-timeout (30 (delete-process process) (ert-fail "The new Emacs did not end"))
++        (while (process-live-p process) (accept-process-output process 0.1)))
++      (with-temp-buffer
++        (insert-file-contents result)
++        (read (current-buffer))))))
++
++(ert-deftest personal-defaults-reload-changed-files ()
++  "A file without unsaved changes reloads, and any other file does not."
++  (ert-with-temp-file clean
++    :text "old"
++    (ert-with-temp-file edited
++      :text "old"
++      (should
++       (equal
++        (personal-defaults--in-new-emacs
++         `(let ((clean (find-file-noselect ,clean))
++                (edited (find-file-noselect ,edited)))
++            (with-current-buffer edited (insert "mine "))
++            (dolist (file '(,clean ,edited))
++              (write-region "changed" nil file nil 'silent)
++              (set-file-times file (time-add nil 5)))
++            (with-timeout (10)
++              (while (equal (with-current-buffer clean (buffer-string)) "old")
++                (sit-for 0.1)))
++            (prog1 (list global-auto-revert-mode
++                         (with-current-buffer clean (buffer-string))
++                         (with-current-buffer edited (buffer-string)))
++              (with-current-buffer edited (set-buffer-modified-p nil)))))
++        '(t "changed" "mine old"))))))
++
+ (provide 'test-personal-defaults)
+ 
+ ;;; test-personal-defaults.el ends here

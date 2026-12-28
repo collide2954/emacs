@@ -1,0 +1,63 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Stefan Monnier <monnier@iro.umontreal.ca>
+Date: Thu, 1 Oct 2026 01:16:28 -0400
+Subject: [PATCH] src/regex-emacs.c: Shrink 'memo.fail_counters'
+
+Every memoized bytecode operation spans at least 3 bytes, so reduce
+the size of our 'past_failures' table accordingly.
+
+* src/regex-emacs.c (MEMO_BYTES_PER_COUNTER): New constant.
+(memo_fail, memo_element): Use it.
+
+(cherry picked from commit b56ef6d5f8cf4a781d914f1c847f6c9c464dfc73)
+
+diff --git a/src/regex-emacs.c b/src/regex-emacs.c
+index 6e45d6a..e502cdb 100644
+--- a/src/regex-emacs.c
++++ b/src/regex-emacs.c
+@@ -4263,6 +4263,9 @@ memo_free (void *ptr)
+   xfree (memo);
+ }
+ 
++/* Every on_failure_jump operation occupies at least 3 bytes.  */
++#define MEMO_BYTES_PER_COUNTER 3
++
+ static void
+ memo_record_failure (struct memo *memo, struct re_pattern_buffer *bufp,
+ 		     re_char *pat, ptrdiff_t strpos)
+@@ -4277,7 +4280,7 @@ memo_record_failure (struct memo *memo, struct re_pattern_buffer *bufp,
+ 	 before deciding memoization might be worthwhile.  */
+       if ((memo->total_failures >> 1) > memo->max_offset)
+ 	{
+-	  memo->nb_counters = bufp->used;
++	  memo->nb_counters = bufp->used / MEMO_BYTES_PER_COUNTER;
+ 	  ptrdiff_t nbytes = sizeof (struct memo_bits) * memo->nb_counters;
+ 	  memo->state_failures = xmalloc (nbytes);
+ 	  memset (memo->state_failures, 0, nbytes);
+@@ -4293,7 +4296,7 @@ memo_record_failure (struct memo *memo, struct re_pattern_buffer *bufp,
+     {
+       if (memo->backrefs)
+ 	return;
+-      ptrdiff_t bytecodepos = pat - bufp->buffer;
++      ptrdiff_t bytecodepos = (pat - bufp->buffer) / MEMO_BYTES_PER_COUNTER;
+       eassert (0 <= bytecodepos && bytecodepos < memo->nb_counters);
+       struct memo_bits *failures = &memo->state_failures[bytecodepos];
+       if (!failures->bytes)
+@@ -4305,7 +4308,7 @@ memo_record_failure (struct memo *memo, struct re_pattern_buffer *bufp,
+ 		 pattern more times than we have visited chars, so
+ 		 there is room for memoization to to payoff!  */
+ 	      DEBUG_PRINT ("SETTING up memoization for %d!\n",
+-			   bytecodepos);
++			   pat - bufp->buffer);
+ 	      *failures = memo_bits (strpos);
+ 	      eassert (failures->bytes);
+ 	      /* FIXME: The other counters may have been inflated by the
+@@ -4326,7 +4329,7 @@ memo_has_failed_p (struct memo *memo, struct re_pattern_buffer *bufp,
+   eassert (str >= 0);
+   if (memo->state_failures)
+     {
+-      ptrdiff_t bytecodepos = pat - bufp->buffer;
++      ptrdiff_t bytecodepos = (pat - bufp->buffer) / MEMO_BYTES_PER_COUNTER;
+       eassert (0 <= bytecodepos && bytecodepos < memo->nb_counters);
+       struct memo_bits *failures = &memo->state_failures[bytecodepos];
+       if (failures->bytes)

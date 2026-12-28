@@ -8,6 +8,7 @@ This branch has a series of patches and no source of Emacs. A script applies the
 | `release` | The tag of the release and its commit |
 | `patches/*.patch` | One change in each file, with its author |
 | `patches/series` | The order of the patches |
+| `next` | The patches for the package after this one, with their own `series` |
 | `release.sh` | Checks the tag of the release and the list of patches |
 | `source.sh` | Writes the release into a new folder and applies the series |
 | `packaging` | The build and the test of the RPM package |
@@ -68,6 +69,19 @@ rpm-ostree install --uninstall emacs ./packaging/out/emacs-*.rpm
 4. Delete the folder, commit the patch file here, then build and test.
 
 A fix from upstream goes the same way, with `git format-patch -1 COMMIT` in a clone of Emacs.
+
+## Take in the next patches
+
+`build.sh` ignores the folder `next`. `./source.sh --next FOLDER` applies both series, to test them together. When the
+present package is finished, move the files:
+
+```bash
+git mv next/*.patch patches/
+ls patches/*.patch | sed 's#.*/##' >patches/series
+```
+
+`next/requires` lists the Fedora packages that the new patches need. Add a `Requires:` line for each to
+`packaging/emacs.spec`, then delete the folder with `git rm next/series next/requires`.
 
 ## Move to a new release
 

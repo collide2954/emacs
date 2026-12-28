@@ -1,0 +1,12 @@
+0101-src-regex-emacs.c-Memoize-failures.patch
+0102-src-regex-emacs.c-Memoize-only-OFJs-of-loops.patch
+0103-src-regex-emacs.c-Shrink-memo.fail_counters.patch
+0104-src-regex-emacs.c-Add-on_failure_jump_prememo-byteco.patch
+0105-re_match_2_internal-Reduce-worst-case-slowdown-furth.patch
+0106-src-regex-emacs.c-etc-NEWS-Improve-description-of-me.patch
+0107-regex-emacs.c-memo_bits-Handle-byte-size-with-more-d.patch
+0108-regex-emacs.c-Fix-jump_n-and-add-full-memoization.patch
+0109-regex-emacs.c-Add-new-memoization-tests-and-fix-a-fe.patch
+0110-Use-tree-sitter-for-each-language-with-an-installed-.patch
+0111-Reload-a-file-that-changes-on-the-disk-by-default.patch
+0112-Show-the-keys-that-can-follow-a-prefix-key-by-defaul.patch

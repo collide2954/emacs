@@ -1,0 +1,138 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Stefan Monnier <monnier@iro.umontreal.ca>
+Date: Mon, 12 Oct 2026 09:42:57 -0400
+Subject: [PATCH] regex-emacs.c: Add new memoization tests and fix a few more
+ loose ends
+
+* test/src/regex-emacs-tests.el (regexp-memoization-adaptive)
+(regexp-memoization-backref, regexp-memoization-works): New tests.
+
+* src/regex-emacs.c (memo_has_failed_p): Obey 'memo->inhibit'.
+(re_match_2_internal): Fix one more place that needs to use
+'ON_FAILURE_JUMP_PREMEMO'.  And remove 'memo_has_failed_p' test
+in 'succeed_n' (we don't memoize those any more anyway).
+
+(cherry picked from commit 99ae346b55faeefc910d319dc0e43bc61f5b9b95)
+
+diff --git a/src/regex-emacs.c b/src/regex-emacs.c
+index 37a9393..996743d 100644
+--- a/src/regex-emacs.c
++++ b/src/regex-emacs.c
+@@ -4184,11 +4184,14 @@ unwind_re_match (void *ptr)
+        and we switch to the 'memo' version if the count is high enough.
+    - on_failure_jump_loop:
+      on_failure_jump_nastyloop:
+-     succeed_n:
+        We want to memoize those since they're part of loops by definition.
+        We could have 'prememo' versions of those, but since these
+        operations are inherently more costly than just 'on_failure_jump'
+        the benefit is not as high.
++   - succeed_n (and jump_n): Just like backrefs, these break our assumptions
++       about "patpos + stringpos" being the only relevant info to index our
++       memoization table, so not only we don't memoize them but they stop
++       memoization of everything else as well.
+ 
+    Future work: I think it would be safe to use the 'nomemo' variant for
+    the *first* loop (or more specifically for those loops which can
+@@ -4410,7 +4413,7 @@ memo_has_failed_p (struct memo *memo, struct re_pattern_buffer *bufp,
+       eassert (0 <= bytecodepos && bytecodepos < memo->nb_counters);
+       struct memo_bits *failures = &memo->state_failures[bytecodepos];
+       if (failures->bytes)
+-	return memo_bits_get (failures, str);
++	return memo_bits_get (failures, str) && !memo->inhibit;
+     }
+   return false;
+ }
+@@ -5282,7 +5285,7 @@ re_match_2_internal (struct re_pattern_buffer *bufp,
+ 	      {
+ 		/* Default to a safe 'on_failure_jump' loop.  */
+ 		DEBUG_PRINT ("  smart default => slow loop.\n");
+-		*p3 = (unsigned char) on_failure_jump_prememo;
++		*p3 = (unsigned char) ON_FAILURE_JUMP_PREMEMO;
+ 	      }
+ 	    DEBUG_STATEMENT (regex_emacs_debug -= 2);
+ 	  }
+@@ -5302,15 +5305,6 @@ re_match_2_internal (struct re_pattern_buffer *bufp,
+ 	/* Have to succeed matching what follows at least n times.
+ 	   After that, handle like 'on_failure_jump_loop'.  */
+ 	case succeed_n:
+-#if MEMOIZE_FAILURES
+-	  if (memo_has_failed_p (&memo, bufp,
+-				 p - 1, POINTER_TO_OFFSET (d) - pos))
+-	    {
+-	      DEBUG_PRINT ("EARLYFAIL succeed_n at (%ld, %ld)\n",
+-		           p - 1 - bufp->buffer, d - string2);
+-	      goto fail;
+-	    }
+-#endif
+ 	  /* Signedness doesn't matter since we only compare MCNT to 0.  */
+ 	  EXTRACT_NUMBER (mcnt, p + 2);
+ 	  DEBUG_PRINT ("EXECUTING succeed_n %d.\n", mcnt);
+diff --git a/test/src/regex-emacs-tests.el b/test/src/regex-emacs-tests.el
+index 061fb73..4ccedbf 100644
+--- a/test/src/regex-emacs-tests.el
++++ b/test/src/regex-emacs-tests.el
+@@ -998,4 +998,63 @@ This evaluates the TESTS test cases from glibc."
+   ;; relint suppression: Repetition of expression matching an empty string
+   (should (equal (string-match "a*\\(?:c\\|b*\\)*" "a") 0)))
+ 
++(ert-deftest regexp-memoization-adaptive ()
++  ;; This tests whether matching is still performed correctly once
++  ;; memoization kicks in.
++  (cl-flet ((match (lambda (re string)
++                     (and (string-match re string)
++                          (match-string 1 string)))))
++    (let ((str (concat "url(\\" (make-string 33 ?\\))))
++      (should (equal
++               (match
++                (concat
++                 ;; Use a single `re_match' since memoization decisions are
++                 ;; forgotten between calls to `re_match' (even within the
++                 ;; same search).
++                 "\\`.*?\\("
++                 ;; Taken from `css--uri-re'.
++                 "url\\((\\)[[:space:]]*\\(?:\\\\.\\|[^()[:space:]\n'\"]\\)+"
++                 "[[:space:]]*\\()\\)"
++                 "\\)")
++                ;; The `url(...' in STR needs memoization, so the second
++                ;; `url(..)' is then matched with memoization activated.
++                (concat "with " str " and url(a) in text"))
++               "url(a)")))))
++
++(ert-deftest regexp-memoization-backref ()
++  ;; This tests a corner case of backrefs:
++  ;; On the first pass through "b", we have group-1 == "aa",
++  ;; we try to match "c" which fails, so we mark that state+pos
++  ;; in the memo table on the assumption that if we come back
++  ;; it means we failed and we should fail again.  Now, indeed,
++  ;; the \1 test we do right afterwards fails, but the next time
++  ;; we come back to that same state+pos, group-1 has changed
++  ;; and \1 would not fail again!
++  ;; We've set `memo.inhibit' in the mean time, but the memotable was
++  ;; set beforehand, so we risk mistakenly failing unless:
++  ;; - we check memo.inhibit in the "has_failed_p" test as well.
++  ;; - we clear the pre-existing entries in the memotable when we set
++  ;;   memo.inhibit.
++  (cl-flet ((match (lambda (re string)
++                     (and (string-match re string)
++                          (match-string 0 string)))))
++   (should (equal (match "\\(a*\\)a*bc*\\1d"
++                   "aabad")
++                  "aabad"))))
++
++(ert-deftest regexp-memoization-works ()
++  (cl-flet* ((tmatch (re string)
++               (let ((start (float-time)))
++                 (and (string-match re string)
++                      (- (float-time) start))))
++             (tmatchmin (re string)
++               (let ((tmin (tmatch re string)))
++                 (dotimes (_ 5)
++                   (setq tmin (min tmin (tmatch re string))))
++                 tmin)))
++    ;; Precompile the regexp.
++    (tmatch "\\(?:a\\|a\\)*b\\|a" (make-string 1 ?a))
++    (should (> (* 2 (tmatchmin "\\(?:a\\|a\\)*b\\|a" (make-string 6 ?a)))
++               (tmatchmin "\\(?:a\\|a\\)*b\\|a" (make-string 9 ?a))))))
++
+ ;;; regex-emacs-tests.el ends here

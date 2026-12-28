@@ -1,0 +1,58 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Brett Gilio <194427610+collide2954@users.noreply.github.com>
+Date: Mon, 28 Dec 2026 01:10:07 +0000
+Subject: [PATCH] Show the keys that can follow a prefix key by default
+
+
+diff --git a/doc/emacs/help.texi b/doc/emacs/help.texi
+index c16e94d..db0d71c 100644
+--- a/doc/emacs/help.texi
++++ b/doc/emacs/help.texi
+@@ -266,7 +266,7 @@ by these buttons, Emacs provides the @code{button-describe} and
+ the button.
+ 
+ @anchor{which-key}
+-@kbd{M-x which-key} is a global minor mode which helps in discovering
++Which Key mode is a global minor mode which helps in discovering
+  keymaps.  It displays keybindings following your currently entered
+  incomplete command (prefix), in a popup.
+ 
+diff --git a/lisp/startup.el b/lisp/startup.el
+index 4b8d4b9..0d50721 100644
+--- a/lisp/startup.el
++++ b/lisp/startup.el
+@@ -1602,7 +1602,8 @@ please check its value")
+   ;; Before the init file, so that the init file can turn it off.
+   (unless noninteractive
+     (pixel-scroll-precision-mode)
+-    (global-auto-revert-mode))
++    (global-auto-revert-mode)
++    (which-key-mode))
+ 
+   (run-hooks 'before-init-hook)
+ 
+diff --git a/test/misc/test-personal-defaults.el b/test/misc/test-personal-defaults.el
+index a8e013d..b3c6ec0 100644
+--- a/test/misc/test-personal-defaults.el
++++ b/test/misc/test-personal-defaults.el
+@@ -260,6 +260,20 @@ The new Emacs runs in a terminal of its own."
+               (with-current-buffer edited (set-buffer-modified-p nil)))))
+         '(t "changed" "mine old"))))))
+ 
++(ert-deftest personal-defaults-show-next-keys ()
++  "After a prefix key and a pause, a list shows the keys that can follow."
++  (should
++   (equal (personal-defaults--in-new-emacs
++           '(let (shown)
++              (run-at-time 2.5 nil
++                           (lambda ()
++                             (setq shown (and (get-buffer-window " *which-key*") t))
++                             (setq unread-command-events (list ?\C-g))))
++              (setq unread-command-events (list ?\C-x))
++              (condition-case nil (read-key-sequence nil) (quit nil))
++              (list which-key-mode shown)))
++          '(t t))))
++
+ (provide 'test-personal-defaults)
+ 
+ ;;; test-personal-defaults.el ends here

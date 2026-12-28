@@ -1,0 +1,56 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Stefan Monnier <monnier@iro.umontreal.ca>
+Date: Sat, 3 Oct 2026 10:41:48 -0400
+Subject: [PATCH] (re_match_2_internal): Reduce worst case slowdown further
+
+Speed up the failure path of 'on_failure_jump_prememo'
+by recording only every 8th failure.  This can multiply by
+8 the number of failures we handle before we start memoizing
+this state, but the impact should be somewhat limited because
+once we do memoize, the bytecode is changed, so it's remembered
+for the next time we use the same regexp.
+
+* src/regex-emacs.c (re_match_2_internal): Add fastpath for the
+`'n_failure_jump_prememo' case.
+
+(cherry picked from commit 43b1685760eb0d419c67c73f2136ba7ea3e9e43a)
+
+diff --git a/src/regex-emacs.c b/src/regex-emacs.c
+index 6d34186..a688f1c 100644
+--- a/src/regex-emacs.c
++++ b/src/regex-emacs.c
+@@ -5594,19 +5594,32 @@ re_match_2_internal (struct re_pattern_buffer *bufp,
+ 	      eassert (str == NULL);
+ 	      goto continue_failure_jump;
+ 
++	    case on_failure_jump_prememo:
++	      /* This is the most common case, so it deserves a special
++		 fastpath.  On x86 CPUs the impact is minor, but on
++		 my ARM Cortex A55 it brings the max overhead down from
++		 about 18% to 5%.  */
++#if MEMOIZE_FAILURES
++	      if (!(memo.total_failures & 7))
++		goto memoized_failure_jump;
++	      memo.total_failures++;
++#endif
++	      d = str;
++	      goto continue_failure_jump;
++
+ 	    case on_failure_jump_nastyloop:
+ 	      eassert ((re_opcode_t)pat[-2] == no_op);
+ 	      PUSH_FAILURE_POINT (pat - 2, str);
+ 	      FALLTHROUGH;
+ 	    case on_failure_jump_loop:
+ 	    case on_failure_jump_memo:
+-	    case on_failure_jump_prememo:
+ 	    case succeed_n:
+ #if MEMOIZE_FAILURES
++	    memoized_failure_jump:
+ 	      memo_record_failure (&memo, bufp,
+ 				   pat - 1, POINTER_TO_OFFSET (str) - pos);
+-#endif
+ 	      FALLTHROUGH;
++#endif
+ 	    case on_failure_jump_nomemo:
+ 	      d = str;
+ 	    continue_failure_jump:

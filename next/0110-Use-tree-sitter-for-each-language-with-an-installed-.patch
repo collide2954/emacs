@@ -1,0 +1,194 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Brett Gilio <194427610+collide2954@users.noreply.github.com>
+Date: Mon, 28 Dec 2026 01:09:53 +0000
+Subject: [PATCH] Use tree-sitter for each language with an installed grammar
+
+
+diff --git a/doc/emacs/modes.texi b/doc/emacs/modes.texi
+index a2dad0d..ec0eea9 100644
+--- a/doc/emacs/modes.texi
++++ b/doc/emacs/modes.texi
+@@ -499,7 +499,7 @@ Conversely,
+ will force Emacs to never remap @code{c-mode} to any other mode.
+ 
+   The default value of @code{major-mode-remap-alist} is @code{nil}, so
+-no remapping takes place.  However, loading some Lisp packages or
++it causes no remapping.  However, loading some Lisp packages or
+ features might introduce mode remapping, because Emacs assumes that
+ loading those means the user prefers using an alternative mode.  So for
+ predictable behavior, we recommend that you always customize
+@@ -517,8 +517,16 @@ available tree-sitter based modes; if it is a list of mode names, that
+ enables only those modes.  Customizing this option adds the
+ corresponding mappings to @code{major-mode-remap-alist} such as
+ remapping from @code{c-mode} to @code{c-ts-mode} (if you enable the
+-latter).  By default, this option's value is @code{nil}, so no
+-tree-sitter based modes are enabled.
++latter).  By default, this option's value is @code{nil}, and
++@code{treesit-use-installed-grammars} decides.
++
++@vindex treesit-use-installed-grammars
++  If @code{treesit-use-installed-grammars} is non-@code{nil}, the
++default, Emacs uses a tree-sitter based mode for each language whose
++grammar libraries are installed, and the usual mode for any other
++language.  To keep the usual mode for one language, add an entry with a
++@code{nil} @sc{cdr}, such as @code{(python-mode . nil)}, to
++@code{major-mode-remap-alist}.
+ 
+ Enabling a tree-sitter based mode means that visiting files in the
+ corresponding programming language will automatically turn on that mode,
+diff --git a/lisp/files.el b/lisp/files.el
+index 42d6be1..db23929 100644
+--- a/lisp/files.el
++++ b/lisp/files.el
+@@ -3757,11 +3757,20 @@ in `major-mode-remap-defaults') and means that we should call MODE."
+ This works like `major-mode-remap-alist' except it has lower priority
+ and it is meant to be modified by packages rather than users.")
+ 
++(declare-function treesit-installed-mode "treesit" (mode))
++
+ (defun major-mode-remap (mode)
+-  "Return the function to use to enable MODE."
+-  (or (cdr (or (assq mode major-mode-remap-alist)
+-               (assq mode major-mode-remap-defaults)))
+-      mode))
++  "Return the function to use to enable MODE.
++If neither `major-mode-remap-alist' nor `major-mode-remap-defaults' has
++an entry for MODE, obey `treesit-use-installed-grammars'."
++  (let ((entry (or (assq mode major-mode-remap-alist)
++                   (assq mode major-mode-remap-defaults))))
++    (or (cdr entry)
++        (and (not entry)
++             (bound-and-true-p treesit-use-installed-grammars)
++             (assq mode (bound-and-true-p treesit-major-mode-remap-alist))
++             (treesit-installed-mode mode))
++        mode)))
+ 
+ ;; When `keep-mode-if-same' is set, we are working on behalf of
+ ;; set-visited-file-name.  In that case, if the major mode specified is the
+diff --git a/lisp/treesit.el b/lisp/treesit.el
+index 1273e43..98b3d3b 100644
+--- a/lisp/treesit.el
++++ b/lisp/treesit.el
+@@ -5883,6 +5883,53 @@ language."
+                      (delete m major-mode-remap-alist))))))
+   :version "31.1")
+ 
++;;;###autoload
++(defcustom treesit-use-installed-grammars t
++  "Non-nil means use a tree-sitter based mode if its grammars are installed.
++When a file would turn on a major mode that has a tree-sitter based
++alternative in `treesit-major-mode-remap-alist', Emacs turns on the
++alternative instead, but only if every grammar library that it needs is
++available.  Otherwise the usual mode is turned on, without a question
++or a warning.
++
++An entry in `major-mode-remap-alist' has priority over this option.  To
++keep the usual mode for one language, add an entry with a nil cdr there,
++for example (python-mode . nil)."
++  :type 'boolean
++  :version "31.1")
++
++(defconst treesit--mode-languages
++  '((bash-ts-mode bash)
++    (c++-ts-mode cpp)
++    (c-ts-mode c)
++    (csharp-ts-mode c-sharp)
++    (css-ts-mode css)
++    (java-ts-mode java)
++    (js-ts-mode javascript jsdoc)
++    (json-ts-mode json)
++    (lua-ts-mode lua)
++    (mhtml-ts-mode html css javascript jsdoc)
++    (python-ts-mode python)
++    (ruby-ts-mode ruby)
++    (toml-ts-mode toml))
++  "Alist of tree-sitter based modes and the languages that each one needs.
++A mode for a language without a usual mode in Emacs, such as
++`rust-ts-mode', is not in this list, because `auto-mode-alist' already
++turns it on if its grammar is available.")
++
++;;;###autoload
++(defun treesit-installed-mode (mode)
++  "Return the tree-sitter based alternative of MODE if it can work here.
++That is the case if all its grammar libraries are available, and the
++current buffer is not larger than `treesit-max-buffer-size'.  Otherwise,
++return nil."
++  (when-let* (((treesit-available-p))
++              (ts-mode (cdr (assq mode treesit-major-mode-remap-alist)))
++              (languages (cdr (assq ts-mode treesit--mode-languages)))
++              ((<= (buffer-size) treesit-max-buffer-size))
++              ((seq-every-p #'treesit-language-available-p languages)))
++    ts-mode))
++
+ ;;; Shortdocs
+ 
+ (defun treesit--generate-shortdoc-examples ()
+diff --git a/test/misc/test-personal-defaults.el b/test/misc/test-personal-defaults.el
+index e69805e..e9f302b 100644
+--- a/test/misc/test-personal-defaults.el
++++ b/test/misc/test-personal-defaults.el
+@@ -153,6 +153,64 @@
+   "An incremental search shows the number of the match and the total."
+   (should isearch-lazy-count))
+ 
++(defun personal-defaults--mode-of (file)
++  "Return the major mode that Emacs chooses for the name FILE."
++  (with-temp-buffer
++    (setq buffer-file-name (expand-file-name file temporary-file-directory))
++    (unwind-protect (progn (set-auto-mode) major-mode)
++      (set-buffer-modified-p nil)
++      (setq buffer-file-name nil))))
++
++(defvar treesit-max-buffer-size)
++
++(ert-deftest personal-defaults-tree-sitter ()
++  "A tree-sitter based mode replaces the usual mode if its grammars are there."
++  (should treesit-use-installed-grammars)
++  (require 'treesit)
++  (let ((installed '(python javascript)) called)
++    (cl-letf (((symbol-function 'treesit-available-p) #'always)
++              ((symbol-function 'treesit-language-available-p)
++               (lambda (language &rest _) (memq language installed)))
++              ((symbol-function 'y-or-n-p) (lambda (&rest _) (setq called t) nil)))
++      (should (eq (major-mode-remap 'python-mode) 'python-ts-mode))
++      ;; Without its grammar, or with only one of two.
++      (should (eq (major-mode-remap 'ruby-mode) 'ruby-mode))
++      (should (eq (major-mode-remap 'javascript-mode) 'javascript-mode))
++      ;; Settings have priority.
++      (let ((major-mode-remap-alist '((python-mode))))
++        (should (eq (major-mode-remap 'python-mode) 'python-mode)))
++      (let ((major-mode-remap-alist '((ruby-mode . text-mode))))
++        (should (eq (major-mode-remap 'ruby-mode) 'text-mode)))
++      (let ((treesit-use-installed-grammars nil))
++        (should (eq (major-mode-remap 'python-mode) 'python-mode)))
++      (let ((treesit-max-buffer-size -1))
++        (should (eq (major-mode-remap 'python-mode) 'python-mode)))
++      (should-not called))))
++
++(ert-deftest personal-defaults-tree-sitter-real-grammars ()
++  "Each file opens in the tree-sitter based mode if its grammars are there."
++  (skip-unless (treesit-available-p))
++  (cl-letf (((symbol-function 'y-or-n-p)
++             (lambda (prompt) (error "Question: %s" prompt))))
++    (pcase-dolist (`(,file ,usual ,ts-mode . ,languages)
++                   '(("a.py" python-mode python-ts-mode python)
++                     ("a.c" c-mode c-ts-mode c)
++                     ("a.cpp" c++-mode c++-ts-mode cpp)
++                     ("a.sh" sh-mode bash-ts-mode bash)
++                     ("a.json" js-json-mode json-ts-mode json)
++                     ("a.js" js-mode js-ts-mode javascript jsdoc)
++                     ("a.css" css-mode css-ts-mode css)
++                     ("a.toml" conf-toml-mode toml-ts-mode toml)
++                     ("a.rs" fundamental-mode rust-ts-mode rust)
++                     ("a.go" fundamental-mode go-ts-mode go)
++                     ("a.yaml" fundamental-mode yaml-ts-mode yaml)
++                     ("a.ts" fundamental-mode typescript-ts-mode typescript)))
++      (ert-info (file :prefix "File: ")
++        (should (eq (personal-defaults--mode-of file)
++                    (if (seq-every-p #'treesit-language-available-p languages)
++                        ts-mode
++                      usual)))))))
++
+ (provide 'test-personal-defaults)
+ 
+ ;;; test-personal-defaults.el ends here

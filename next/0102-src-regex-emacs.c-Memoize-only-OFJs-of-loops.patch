@@ -1,0 +1,184 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Stefan Monnier <monnier@iro.umontreal.ca>
+Date: Thu, 1 Oct 2026 00:57:16 -0400
+Subject: [PATCH] src/regex-emacs.c: Memoize only OFJs of loops
+
+Introduce a new opcode 'on_failure_jump_nomemo' for use in
+`|` and `?` patterns where memoization is not needed because
+they cannot introduce non-linear time complexity (they can only
+increase the constant factor).
+
+More importantly, this affects the 'total_failures' count,
+because it is normal for a given string position to have several
+failures due to `|` patterns, whereas with loops it is a lot
+more unusual.  Concretly, it makes the first step of our competitive
+analysis (where we compare 'total_failures' against the length
+of the visited string) more precise reducing false negatives/positives.
+
+We also tweak the way we free to memoization table to avoid
+having an escaping '&memo' pointer that prevents the compiler
+from keeping (parts of) that structure in registers.
+
+* src/regex-emacs.c (re_opcode_t): New opcode 'on_failure_jump_nomemo'.
+(print_partial_compiled_pattern, forall_firstchar_1)
+(re_match_2_internal): Handle it.
+(regex_compile): Use it.
+(memo_fail): Move the backref test so we don't pay for it until we
+start memoizing.  Setup 'memo_free' here using a copy of 'memo'.
+
+(cherry picked from commit 9d491fca8543dc7147d93e1b473cd5937e65225a)
+
+diff --git a/src/regex-emacs.c b/src/regex-emacs.c
+index 4eb2e33..6e45d6a 100644
+--- a/src/regex-emacs.c
++++ b/src/regex-emacs.c
+@@ -267,6 +267,9 @@ typedef enum
+ 	   in case of failure.  */
+   on_failure_jump,
+ 
++	/* Like on_failure_jump but without memoization.  */
++  on_failure_jump_nomemo,
++
+ 	/* Like on_failure_jump, but pushes a placeholder instead of the
+ 	   current string position when executed.  Upon failure,
+ 	   the current string position is thus not restored.
+@@ -618,6 +621,11 @@ print_partial_compiled_pattern (FILE *dest, re_char *start, re_char *end)
+ 	  fprintf (dest, "/on_failure_jump to %td", p + mcnt - start);
+ 	  break;
+ 
++	case on_failure_jump_nomemo:
++	  EXTRACT_NUMBER_AND_INCR (mcnt, p);
++	  fprintf (dest, "/on_failure_jump_nomemo to %td", p + mcnt - start);
++	  break;
++
+ 	case on_failure_keep_string_jump:
+ 	  EXTRACT_NUMBER_AND_INCR (mcnt, p);
+ 	  fprintf (dest, "/on_failure_keep_string_jump to %td",
+@@ -1979,7 +1987,7 @@ regex_compile (re_char *pattern, ptrdiff_t size,
+ 		    /* A simple ? pattern.  */
+ 		    eassert (zero_times_ok);
+ 		    GET_BUFFER_SPACE (3);
+-		    INSERT_JUMP (on_failure_jump, laststart, b + 3);
++		    INSERT_JUMP (on_failure_jump_nomemo, laststart, b + 3);
+ 		    b += 3;
+ 		  }
+ 	      }
+@@ -2012,7 +2020,8 @@ regex_compile (re_char *pattern, ptrdiff_t size,
+ 		    /* non-greedy a?? */
+ 		    INSERT_JUMP (jump, laststart, b + 3);
+ 		    b += 3;
+-		    INSERT_JUMP (on_failure_jump, laststart, laststart + 6);
++		    INSERT_JUMP (on_failure_jump_nomemo,
++				 laststart, laststart + 6);
+ 		    b += 3;
+ 		  }
+ 	      }
+@@ -2340,7 +2349,7 @@ regex_compile (re_char *pattern, ptrdiff_t size,
+ 	      /* Insert before the previous alternative a jump which
+ 		 jumps to this alternative if the former fails.  */
+ 	      GET_BUFFER_SPACE (3);
+-	      INSERT_JUMP (on_failure_jump, begalt, b + 6);
++	      INSERT_JUMP (on_failure_jump_nomemo, begalt, b + 6);
+ 	      pending_exact = 0;
+ 	      b += 3;
+ 
+@@ -2902,6 +2911,7 @@ forall_firstchar_1 (re_char *p, re_char *pend,
+ 	    switch (*newp1)
+ 	      {
+ 	      case on_failure_jump:
++	      case on_failure_jump_nomemo:
+ 	      case on_failure_keep_string_jump:
+ 	      case on_failure_jump_nastyloop:
+ 	      case on_failure_jump_loop:
+@@ -2915,6 +2925,7 @@ forall_firstchar_1 (re_char *p, re_char *pend,
+ 	      }
+ 
+ 	  case on_failure_jump:
++	  case on_failure_jump_nomemo:
+ 	  case on_failure_keep_string_jump:
+ 	  case on_failure_jump_nastyloop:
+ 	  case on_failure_jump_loop:
+@@ -4142,7 +4153,7 @@ unwind_re_match (void *ptr)
+        We want to memoize those since they're part of loops by definition.  */
+ 
+ #ifndef MEMOIZE_FAILURES
+-# define MEMOIZE_FAILURES 0
++# define MEMOIZE_FAILURES 1
+ #endif
+ 
+ #if MEMOIZE_FAILURES
+@@ -4249,6 +4260,7 @@ memo_free (void *ptr)
+ 	memo_bits_free (&memo->state_failures[i]);
+       xfree (memo->state_failures);
+     }
++  xfree (memo);
+ }
+ 
+ static void
+@@ -4256,29 +4268,31 @@ memo_record_failure (struct memo *memo, struct re_pattern_buffer *bufp,
+ 		     re_char *pat, ptrdiff_t strpos)
+ {
+   eassert (strpos >= 0);
+-  if (memo->backrefs)
+-    return;
+   if (memo->max_offset <= strpos)
+     memo->max_offset = strpos + 1;
+   if (!memo->state_failures)
+     {
+       memo->total_failures++;
+-      /* We use an "arbitrary" threshold of 2 failures per byte
+-	 before deciding memoization might be worthwhile.
+-	 Arguably we could divide by something proportional
+-	 to bufp->used.  */
++      /* Tests suggest an "arbitrary" threshold of 2 failures per byte
++	 before deciding memoization might be worthwhile.  */
+       if ((memo->total_failures >> 1) > memo->max_offset)
+ 	{
+-	  /* fprintf (stderr, "SETTING up counters because %ld > %ld (%ld)!\n",
+-	   * 	   memo->total_failures, memo->max_offset, strpos); */
+ 	  memo->nb_counters = bufp->used;
+ 	  ptrdiff_t nbytes = sizeof (struct memo_bits) * memo->nb_counters;
+ 	  memo->state_failures = xmalloc (nbytes);
+ 	  memset (memo->state_failures, 0, nbytes);
++	  /* Setup an unwind_protect to free the memoization table.
++	     Use a copy of 'memo' so that '&memo' does not prevent the
++	     compiler from keeping (parts of) it in registers.  */
++	  struct memo *memo_copy = xmalloc (sizeof (struct memo));
++	  *memo_copy = *memo;
++	  record_unwind_protect_ptr (memo_free, memo_copy);
+ 	}
+     }
+   else
+     {
++      if (memo->backrefs)
++	return;
+       ptrdiff_t bytecodepos = pat - bufp->buffer;
+       eassert (0 <= bytecodepos && bytecodepos < memo->nb_counters);
+       struct memo_bits *failures = &memo->state_failures[bytecodepos];
+@@ -4443,7 +4457,6 @@ re_match_2_internal (struct re_pattern_buffer *bufp,
+ 
+ #if MEMOIZE_FAILURES
+   struct memo memo = { 0, 0 , NULL , 0, 0};
+-  record_unwind_protect_ptr (memo_free, &memo);
+ #endif
+ 
+   /* Do not bother to initialize all the register variables if there are
+@@ -5137,7 +5150,9 @@ re_match_2_internal (struct re_pattern_buffer *bufp,
+ 		           p - 1 - bufp->buffer, d - string2);
+ 	      goto fail;
+ 	    }
++	  FALLTHROUGH;
+ #endif
++	case on_failure_jump_nomemo:
+ 	  EXTRACT_NUMBER_AND_INCR (mcnt, p);
+ 	  DEBUG_PRINT ("EXECUTING on_failure_jump %d (to %p):\n",
+ 		       mcnt, p + mcnt);
+@@ -5560,6 +5575,8 @@ re_match_2_internal (struct re_pattern_buffer *bufp,
+ 	      memo_record_failure (&memo, bufp,
+ 				   pat - 1, POINTER_TO_OFFSET (str) - pos);
+ #endif
++	      FALLTHROUGH;
++	    case on_failure_jump_nomemo:
+ 	      d = str;
+ 	    continue_failure_jump:
+ 	      p = extract_address (pat);
