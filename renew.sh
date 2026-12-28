@@ -10,5 +10,6 @@ cd "$2"
 mapfile -t deleted < <(awk '/^diff --git /{file = substr($4, 3)} /^deleted file/{print file}' "$patch")
 [ ${#deleted[@]} -gt 0 ] || { echo "error: $1 deletes no files" >&2; exit 1; }
 git rm --quiet --force --ignore-unmatch -- "${deleted[@]}"
-git apply --index --reject "${deleted[@]/#/--exclude=}" "$patch" 2>&1 | grep -v 'cleanly\.$' ||
+git apply --index --reject "${deleted[@]/#/--exclude=}" "$patch" 2>&1 |
+  grep -vE '^(Skipped|Checking) patch|cleanly\.$' ||
   echo "everything fits; commit it and write the patch again"
