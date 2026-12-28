@@ -1,0 +1,35 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: =?UTF-8?q?Jo=C3=A3o=20T=C3=A1vora?= <joaotavora@gmail.com>
+Date: Fri, 14 Aug 2026 22:55:02 +0100
+Subject: [PATCH 187/194] Flymake: use proper point-setting hygiene (bug#81621)
+
+A report touches the eol overlays whose style could be influenced by
+current-ish position.  Saving point and going back to it, isn't 100%
+accurate (point may have moved between scheduling and multiple reports),
+but it is probably more than decent.  A marker would be better but
+requires at least a buffer-local var for proper cleanup, which is
+overkill IMO.
+
+* lisp/progmodes/flymake.el (flymake-make-report-fn): Use
+point-marker and save-excursion.
+
+(cherry picked from commit 7cf18b0d182342be768adfc6d532833bd786389c)
+
+diff --git a/lisp/progmodes/flymake.el b/lisp/progmodes/flymake.el
+index 6bfb24c..ce1e31e 100644
+--- a/lisp/progmodes/flymake.el
++++ b/lisp/progmodes/flymake.el
+@@ -1262,8 +1262,11 @@ different runs of the same backend."
+     (lambda (&rest args)
+       (when (buffer-live-p buffer)
+         (with-current-buffer buffer
+-          (goto-char point)
+-          (apply #'flymake--handle-report backend token args))))))
++          (save-excursion
++            ;; A report touches the eol overlays whose style could be
++            ;; influenced by current-ish position.
++            (goto-char point)
++            (apply #'flymake--handle-report backend token args)))))))
+ 
+ (defun flymake--collect (fn &optional message-prefix)
+   "Collect Flymake backends matching FN.

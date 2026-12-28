@@ -1,0 +1,30 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Dmitry Gutov <dmitry@gutov.dev>
+Date: Thu, 2 Jul 2026 09:46:49 +0300
+Subject: [PATCH 183/194] flymake-show-project-diagnostics: Fix when invoked
+ outside of projects
+
+* lisp/progmodes/flymake.el (flymake-show-project-diagnostics):
+Fix when invoked outside of all recognizable projects (bug#81288).
+
+Co-Authored-By: Spencer Baugh <sbaugh@janestreet.com>
+
+(cherry picked from commit 220bd832e1d8f9eb46ef5da6a24a3881916fe20c)
+
+diff --git a/lisp/progmodes/flymake.el b/lisp/progmodes/flymake.el
+index 1c368b3..093aac3 100644
+--- a/lisp/progmodes/flymake.el
++++ b/lisp/progmodes/flymake.el
+@@ -2244,9 +2244,9 @@ some of this variable's contents the diagnostic listings.")
+ (defun flymake-show-project-diagnostics ()
+   "Show a list of Flymake diagnostics for the current project."
+   (interactive)
+-  (let* ((prj (project-current))
+-         (root (project-root prj))
+-         (buffer (flymake--project-diagnostics-buffer root)))
++  (let* ((prj (project-current t))
++         (default-directory (project-root prj))
++         (buffer (flymake--project-diagnostics-buffer default-directory)))
+     (with-current-buffer buffer
+       (flymake-project-diagnostics-mode)
+       (setq-local flymake--project-diagnostic-list-project prj)

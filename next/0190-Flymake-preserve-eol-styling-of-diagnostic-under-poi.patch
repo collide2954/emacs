@@ -1,0 +1,46 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: =?UTF-8?q?Jo=C3=A3o=20T=C3=A1vora?= <joaotavora@gmail.com>
+Date: Wed, 28 Oct 2026 09:38:39 +0000
+Subject: [PATCH 190/194] Flymake: preserve eol-styling of diagnostic under
+ point
+
+With 'flymake-inline-diagnostics' set to ((current . fancy)), only the
+eol overlay of the diagnostic at point gets the fancy style.
+'flymake--eol-current-overlay' remembers which overlay that is, so the
+fancy style can be removed when point moves away.  But a report could
+remove the fancy style while point stayed put:
+
+1. Point is on a diagnostic.  Its eol overlay is fancy and is
+   'flymake--eol-current-overlay'.
+
+2. A report arrives.  'flymake--update-all-eol-overlays' redraws every
+   eol overlay with the default style, here hiding this one.
+
+3. It then calls 'flymake--update-current-eol-overlay', which sees that
+   the overlay at point is already 'flymake--eol-current-overlay' and
+   doesn't redraw it.
+
+4. The diagnostic stays hidden until point leaves the line and returns.
+
+After step 2, no overlay is current any more, so say so.
+
+* lisp/progmodes/flymake.el (flymake--update-all-eol-overlays): Reset
+'flymake--eol-current-overlay' before calling
+'flymake--update-current-eol-overlay'.
+
+(cherry picked from commit d14f4336b9128f7e8ce18c4cbbcde29e55f2c586)
+
+diff --git a/lisp/progmodes/flymake.el b/lisp/progmodes/flymake.el
+index faf3e7c..4131d9d 100644
+--- a/lisp/progmodes/flymake.el
++++ b/lisp/progmodes/flymake.el
+@@ -2381,6 +2381,9 @@ some of this variable's contents the diagnostic listings.")
+                      (overlay-get o 'flymake-eol-source-overlays))
+             (overlay-put o 'display (flymake--eol-overlay-summary o))
+           (delete-overlay o))))
++    ;; Every eol overlay now has the default style, so none is
++    ;; current any more.
++    (setq flymake--eol-current-overlay nil)
+     (flymake--update-current-eol-overlay)))
+ 
+ (defun flymake--eol-default-style ()

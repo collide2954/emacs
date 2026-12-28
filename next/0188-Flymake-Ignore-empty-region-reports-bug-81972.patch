@@ -1,0 +1,33 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: =?UTF-8?q?Jo=C3=A3o=20T=C3=A1vora?= <joaotavora@gmail.com>
+Date: Fri, 2 Oct 2026 19:30:36 +0100
+Subject: [PATCH 188/194] Flymake: Ignore empty :region reports (bug#81972)
+
+flymake-intersects-p suprisingly returns non-nil when one of the
+regions is empty and contained.  This may be useful for deleting
+0-length overlays but breaks the "accumulation" technique
+described in the flymake-diagnostic-functions variable
+docstring, whereby an empty :region should delete nothing.
+
+* lisp/progmodes/flymake.el (flymake--publish-diagnostics): teak.
+
+(cherry picked from commit d13a0da0dd6943170d43a4ce36d4cb6f44800ffa)
+
+diff --git a/lisp/progmodes/flymake.el b/lisp/progmodes/flymake.el
+index ce1e31e..1d09606 100644
+--- a/lisp/progmodes/flymake.el
++++ b/lisp/progmodes/flymake.el
+@@ -1206,9 +1206,10 @@ and other buffers."
+     ;; their overlays from buffers.
+     ;;
+     (cond
+-     (;; If there is a `region' arg, only affect the diagnostics whose
+-      ;; overlays are in a certain region.  Ignore "foreign"
+-      ;; diagnostics.
++     (;; a zero length `region' shouldn't delete anything
++      (and region (= (car region) (cdr region))))
++     (;; Else, affect the diagnostics whose overlays intersect it.
++      ;; Ignore "foreign" diagnostics.
+       region
+       (cl-loop for diag in (flymake--state-diags state)
+                for ov = (flymake--diag-overlay diag)

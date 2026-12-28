@@ -1,0 +1,36 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: =?UTF-8?q?Jo=C3=A3o=20T=C3=A1vora?= <joaotavora@gmail.com>
+Date: Tue, 4 Aug 2026 20:58:40 +0100
+Subject: [PATCH 185/194] Flymake: more adjustments to inline diagnostics
+
+* lisp/progmodes/flymake.el (flymake--highlight-line): Simplify
+eol overlay cleanup logic.
+
+(cherry picked from commit 5fda2f63ffa782f9836defc77183bd5a0b172c21)
+
+diff --git a/lisp/progmodes/flymake.el b/lisp/progmodes/flymake.el
+index 3f0dbcc..7b7ba00 100644
+--- a/lisp/progmodes/flymake.el
++++ b/lisp/progmodes/flymake.el
+@@ -1024,11 +1024,6 @@ Return nil or the overlay created."
+     ;;
+     (overlay-put ov 'evaporate t)
+     (overlay-put ov 'flymake-overlay t)
+-    (overlay-put ov 'modification-hooks
+-                 `(,(lambda (ov after &rest _)
+-                      (when-let* ((eolov
+-                                   (and (null after) (overlay-get ov 'flymake--eol-ov))))
+-                        (delete-overlay eolov)))))
+     (overlay-put ov 'flymake-diagnostic diagnostic)
+     ;; Handle `flymake-inline-diagnostics'.  If anything except nil,
+     ;; create an `flymake--eold
+@@ -1050,7 +1045,8 @@ Return nil or the overlay created."
+             (overlay-put eolov 'flymake-overlay t)
+             (overlay-put eolov 'flymake--eol-overlay t)
+             (overlay-put eolov 'flymake-eol-source-overlays (list ov))
+-            (overlay-put eolov 'evaporate (not (= start end)))) ; FIXME: fishy
++            ;; FIXME: next line fishy, should be just t
++            (overlay-put eolov 'evaporate (not (= start end))))
+           (overlay-put ov 'flymake--eol-ov eolov))))
+     ov))
+ 

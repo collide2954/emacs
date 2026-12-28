@@ -1,0 +1,28 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Kiara Lapp <mail@kiaraly.de>
+Date: Sat, 12 Dec 2026 17:36:17 +0000
+Subject: [PATCH 194/194] Flymake: fix alignment of "fancy" inline diagnostics
+ (bug#82232)
+
+Rectangle commands pad with tabs by default, which breaks drawing code
+that equates columns with characters.
+
+* lisp/progmodes/flymake.el (flymake--eol-draw-fancy): Set
+indent-tabs-mode to nil.
+
+Copyright-paperwork-exempt: yes
+
+(cherry picked from commit 1718df46ceddff3c2bf6fb815fed7681dd361179)
+
+diff --git a/lisp/progmodes/flymake.el b/lisp/progmodes/flymake.el
+index 1c23c26..ffe7050 100644
+--- a/lisp/progmodes/flymake.el
++++ b/lisp/progmodes/flymake.el
+@@ -2493,6 +2493,7 @@ some of this variable's contents the diagnostic listings.")
+ 
+ (defun flymake--eol-draw-fancy (diags summarize-fn)
+   (with-temp-buffer
++    (setq-local indent-tabs-mode nil)
+     (cl-loop
+      with sorted = (cl-sort diags #'> :key #'flymake-diagnostic-beg)
+      for diag in sorted

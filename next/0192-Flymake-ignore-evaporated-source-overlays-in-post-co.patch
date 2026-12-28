@@ -1,0 +1,32 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: =?UTF-8?q?Jo=C3=A3o=20T=C3=A1vora?= <joaotavora@gmail.com>
+Date: Wed, 28 Oct 2026 09:38:09 +0000
+Subject: [PATCH 192/194] Flymake: ignore evaporated source overlays in
+ post-command
+
+An eol overlay's "source overlay" evaporates when the diagnostic's text
+is deleted.  'flymake--update-current-eol-overlay' then signaled
+wrong-type-argument on them, and 'post-command-hook' dropped it, leaving
+stale eol overlays.
+
+* lisp/progmodes/flymake.el (flymake--update-current-eol-overlay):
+Ignore dead source overlays.
+
+(cherry picked from commit 1e399619ca7a9c2682fe56f922e033db0d9113ae)
+
+diff --git a/lisp/progmodes/flymake.el b/lisp/progmodes/flymake.el
+index dbe3d3f..1c23c26 100644
+--- a/lisp/progmodes/flymake.el
++++ b/lisp/progmodes/flymake.el
+@@ -2359,7 +2359,10 @@ some of this variable's contents the diagnostic listings.")
+     (cl-loop
+      for style = (cdr style-entry)
+      for o in (overlays-at (line-end-position))
+-     for src-ovs = (overlay-get o 'flymake-eol-source-overlays)
++     ;; Source overlays may have evaporated.
++     for src-ovs = (cl-remove-if-not
++                    #'overlay-buffer
++                    (overlay-get o 'flymake-eol-source-overlays))
+      when (and src-ovs
+                (or (eq (car style-entry) 'current-line)
+                    (cl-some (lambda (o) (<= (overlay-start o) (point)

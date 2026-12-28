@@ -14,3 +14,15 @@
 0180-Support-Ruff-in-compilation-mode.patch
 0181-Run-compilation-filter-hook-before-parsing-errors.patch
 0182-Allow-leading-spaces-for-rust-regexp-in-compilation-.patch
+0183-flymake-show-project-diagnostics-Fix-when-invoked-ou.patch
+0184-Flymake-rework-inline-diagnostic-text-annotations.patch
+0185-Flymake-more-adjustments-to-inline-diagnostics.patch
+0186-Flymake-respect-part-order-in-flymake-diagnostic-tex.patch
+0187-Flymake-use-proper-point-setting-hygiene-bug-81621.patch
+0188-Flymake-Ignore-empty-region-reports-bug-81972.patch
+0189-Flymake-don-t-call-trusted-content-p-in-Emacs-30-in-.patch
+0190-Flymake-preserve-eol-styling-of-diagnostic-under-poi.patch
+0191-Flymake-update-eol-overlays-from-sync-reports-inside.patch
+0192-Flymake-ignore-evaporated-source-overlays-in-post-co.patch
+0193-Flymake-add-regression-tests-for-eol-overlay-paintin.patch
+0194-Flymake-fix-alignment-of-fancy-inline-diagnostics-bu.patch

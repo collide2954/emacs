@@ -1,0 +1,26 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: =?UTF-8?q?Jo=C3=A3o=20T=C3=A1vora?= <joaotavora@gmail.com>
+Date: Tue, 27 Oct 2026 07:47:10 +0000
+Subject: [PATCH 189/194] Flymake: don't call trusted-content-p in Emacs < 30
+ in flymake.el
+
+* lisp/progmodes/flymake.el (flymake--run-backend): Add fboundp check.
+
+(cherry picked from commit 6986459062cad277b8e0f304575d20ec4c00f3cb)
+
+diff --git a/lisp/progmodes/flymake.el b/lisp/progmodes/flymake.el
+index 1d09606..faf3e7c 100644
+--- a/lisp/progmodes/flymake.el
++++ b/lisp/progmodes/flymake.el
+@@ -1326,7 +1326,10 @@ with a report function."
+             (flymake--state-disabled state) nil
+             (flymake--state-reported-p state) nil))
+     (condition-case-unless-debug err
+-        (if (or (trusted-content-p) (function-get backend 'flymake-always-safe))
++        (if (or
++             ;; No notion of trust before Emacs 30.
++             (if (fboundp 'trusted-content-p) (trusted-content-p) t)
++             (function-get backend 'flymake-always-safe))
+             (apply backend (flymake-make-report-fn backend run-token)
+                    args)
+           (message "Disabling %S in %s (untrusted content)"
