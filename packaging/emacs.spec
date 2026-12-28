@@ -86,6 +86,17 @@ test "$(wc -l <etc/PATCHES)" -eq %{patch_count}
     --with-webp \
     --with-xpm
 %make_build
+# Compile the C code twice more. The first of these programs records which parts are busy during the
+# work in train.el, and the second is optimized for that. The Lisp files stay as they are.
+echo 'Tuning the C code'
+tune() {
+    find src -name '*.o' -delete
+    %{__make} %{?_smp_mflags} -C src CFLAGS="$(sed -n 's/^CFLAGS = //p' src/Makefile) $*"
+}
+tune -fprofile-generate -fprofile-update=prefer-atomic
+find src -name '*.gcda' -delete
+HOME=$(mktemp -d) src/emacs -Q --batch -l %{_sourcedir}/train.el
+tune -fprofile-use -fprofile-partial-training -Wno-missing-profile
 
 %install
 %make_install

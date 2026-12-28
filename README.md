@@ -12,6 +12,7 @@ This branch has a series of patches and no source of Emacs. A script applies the
 | `release.sh` | Checks the tag of the release and the list of patches |
 | `source.sh` | Writes the release into a new folder and applies the series |
 | `packaging` | The build and the test of the RPM package |
+| `packaging/train.el` | Typical work that the build records, to tune the C code for it |
 
 **Never change the source directly.** Each change is a patch file in the series, also a fix from upstream.
 

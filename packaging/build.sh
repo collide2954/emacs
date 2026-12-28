@@ -20,9 +20,10 @@ patches=$(wc -l <patches/series)
 progress() {
   local log=$1 lisp=$2 start=$SECONDS shown='' stage text ready total=0 round=0
   while sleep 2; do
-    case $(grep -aoE '^(Executing\(%[a-z]+|Processing files)' "$log" | tail -n 1) in
+    case $(grep -aoE '^(Executing\(%[a-z]+|Processing files|Tuning the C code)' "$log" | tail -n 1) in
       *%prep) stage='Applying the patches' ;;
       *%build) stage='Configuring and compiling the C code' ;;
+      Tuning*) stage='Tuning the C code for typical work' ;;
       *%install) stage='Installing the files' ;;
       *%check | Processing* | *%license) stage='Packing the RPM' ;;
       *) stage='Starting' ;;
@@ -63,7 +64,7 @@ trap cleanup EXIT
 mkdir "$work/in" "$work/top" "$work/rpm"
 # RPM gets the untouched release and the patch files, and applies them in the order of the series.
 git archive --prefix="emacs-$version/" --output="$work/in/emacs-$version.tar" "$commit"
-cp patches/series patches/*.patch "$here/emacs.spec" "$work/in/"
+cp patches/series patches/*.patch "$here/emacs.spec" "$here/train.el" "$work/in/"
 
 # The container has no network, no capabilities and no view of the home folder. Its memory has a limit, and if
 # the computer runs short anyway, the kernel stops the build before other programs.
