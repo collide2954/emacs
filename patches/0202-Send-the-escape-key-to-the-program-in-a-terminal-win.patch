@@ -1,7 +1,8 @@
 From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
 From: Brett Gilio <194427610+collide2954@users.noreply.github.com>
 Date: Mon, 28 Dec 2026 18:06:52 +0000
-Subject: [PATCH] Send the escape key to the program in a terminal window
+Subject: [PATCH 202/231] Send the escape key to the program in a terminal
+ window
 
 The escape key is the same as C-g in this Emacs, and Term passed that on:
 a program in a terminal window got C-g, so that nobody could leave insert
@@ -68,10 +69,10 @@ index 7969717..791631f 100644
  (defun term-send-down  () (interactive) (term-send-raw-string "\eOB"))
  (defun term-send-right () (interactive) (term-send-raw-string "\eOC"))
 diff --git a/test/misc/test-personal-defaults.el b/test/misc/test-personal-defaults.el
-index f57018e..c506865 100644
+index 079b810..7acef76 100644
 --- a/test/misc/test-personal-defaults.el
 +++ b/test/misc/test-personal-defaults.el
-@@ -559,6 +559,23 @@ The new Emacs runs in a terminal of its own."
+@@ -561,6 +561,23 @@ The new Emacs runs in a terminal of its own."
                (should (if (< height lines) (= above 0)
                          (<= 0 (- below above) 1))))))))))
  

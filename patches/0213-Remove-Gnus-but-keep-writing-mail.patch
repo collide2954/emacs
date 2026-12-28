@@ -1,7 +1,7 @@
 From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
 From: Brett Gilio <194427610+collide2954@users.noreply.github.com>
 Date: Sun, 27 Dec 2026 15:26:15 -0600
-Subject: [PATCH 213/213] Remove Gnus, but keep writing mail
+Subject: [PATCH 213/231] Remove Gnus, but keep writing mail
 
 
 diff --git a/doc/emacs/ack.texi b/doc/emacs/ack.texi

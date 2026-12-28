@@ -1,7 +1,7 @@
 From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
 From: Brett Gilio <194427610+collide2954@users.noreply.github.com>
 Date: Mon, 28 Dec 2026 18:33:43 +0000
-Subject: [PATCH 214/229] Wrap wide characters by columns in a terminal
+Subject: [PATCH 214/231] Wrap wide characters by columns in a terminal
 
 
 diff --git a/lisp/term.el b/lisp/term.el

@@ -1,0 +1,506 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Brett Gilio <194427610+collide2954@users.noreply.github.com>
+Date: Mon, 28 Dec 2026 22:15:21 +0000
+Subject: [PATCH 231/231] Wake a Lisp thread when another one handles what it
+ waits for
+
+Only one thread waits for each descriptor.  When it read output of a
+process, learned that the process had ended, or gave the descriptor up,
+the threads that waited for the same process did not notice.  Some of
+them went on waiting forever.  Each thread now has a pipe through which
+the others end its call to pselect, and it then looks again.
+
+* src/thread.h (struct thread_state): New members wait_proc,
+wakeup_read_fd, wakeup_write_fd, has_wakeup_pipe and wakeup_sent.
+* src/thread.c (run_thread): Close the pipe.
+* src/process.h (close_wakeup_pipe): Declare it.
+* src/process.c (WAKEUP_RETRY_NSEC): New macro.
+(wakeup_read, open_wakeup_pipe, close_wakeup_pipe)
+(wake_waiting_threads, restore_wait_proc): New functions.
+(clear_waiting_thread_info, update_processes_for_thread_death)
+(set_proc_thread): Wake the other threads if they can now wait for a
+descriptor.
+(deactivate_process, handle_deferred_child_signal)
+(read_process_output): Wake those that wait for the process.
+(wait_reading_process_output): Wait for the pipe too.  Stop when
+another thread has read output of the process.
+* test/src/process-tests.el (process-tests--yield-until)
+(process-tests--start-waiting, process-tests--shared-cat): New helpers.
+(process-tests/output-read-by-another-thread)
+(process-tests/descriptor-of-a-thread-that-is-done)
+(process-tests/unlock-while-another-thread-waits): New tests.
+* doc/lispref/processes.texi (Processes and Threads): Describe this.
+
+diff --git a/doc/lispref/processes.texi b/doc/lispref/processes.texi
+index 4d06129..c3ab040 100644
+--- a/doc/lispref/processes.texi
++++ b/doc/lispref/processes.texi
+@@ -2180,6 +2180,11 @@ for output from a given process at one time---once one thread begins
+ waiting for output, the process is temporarily locked until
+ @code{accept-process-output} or @code{sit-for} returns.
+ 
++  Several threads can call @code{accept-process-output} for the same
++unlocked process.  When one of them reads output from the process, or
++finds that the process has ended, the call returns in all of these
++threads.
++
+   If the thread exits, all the processes locked to it are unlocked.
+ 
+ @defun process-thread process
+diff --git a/src/process.c b/src/process.c
+index f5ab3da..6ba1019 100644
+--- a/src/process.c
++++ b/src/process.c
+@@ -141,6 +141,12 @@ static struct rlimit nofile_limit;
+ #define ASYNC_RETRY_NSEC 100000000
+ #endif
+ 
++#ifdef subprocesses
++/* Length of time to wait before looking again for what other threads
++   did, if they have no way to tell.  */
++#define WAKEUP_RETRY_NSEC 100000000
++#endif
++
+ #ifdef WINDOWSNT
+ extern int sys_select (int, fd_set *, fd_set *, fd_set *,
+                        const struct timespec *, const sigset_t *);
+@@ -685,17 +691,116 @@ compute_write_mask (fd_set *mask)
+     }
+ }
+ 
++/* Only one thread waits for each descriptor, so what it reads or finds
++   out can be what another thread waits for in 'pselect'.  The functions
++   below end that call, so that the other thread looks again.  Each
++   thread has a pipe of its own for this.  With one pipe for all of them,
++   such as that for SIGCHLD, the first thread to wake up could read the
++   byte before the others see it.
++
++   The caller must hold the global lock, and a thread releases it only
++   in 'pselect'.  So no wakeup is lost between the moment when a thread
++   looks at its process and the moment when it starts to wait.  */
++
++#ifndef WINDOWSNT
++/* Read the byte that woke the current thread.  */
++
++static void
++wakeup_read (int fd, void *data)
++{
++  struct thread_state *self = data;
++  char dummy;
++  eassert (self == current_thread);
++  self->wakeup_sent = false;
++  if (emacs_read (fd, &dummy, 1) < 0 && errno != EAGAIN)
++    emacs_perror ("reading from wakeup FD");
++}
++#endif
++
++/* Give the current thread a pipe with which other threads can wake it.
++   If that fails, wait_reading_process_output wakes up by itself.  */
++
++static void
++open_wakeup_pipe (void)
++{
++#ifndef WINDOWSNT
++  struct thread_state *self = current_thread;
++  int fds[2];
++
++  if (self->has_wakeup_pipe || emacs_pipe (fds) < 0)
++    return;
++  if (FD_SETSIZE <= fds[0]
++      || fcntl (fds[0], F_SETFL, O_NONBLOCK) != 0
++      || fcntl (fds[1], F_SETFL, O_NONBLOCK) != 0)
++    {
++      emacs_close (fds[0]);
++      emacs_close (fds[1]);
++      return;
++    }
++  add_non_keyboard_read_fd (fds[0], wakeup_read, self);
++  /* No other thread may wait for this descriptor.  */
++  fd_callback_info[fds[0]].thread = self;
++  self->wakeup_read_fd = fds[0];
++  self->wakeup_write_fd = fds[1];
++  self->wakeup_sent = false;
++  self->has_wakeup_pipe = true;
++#endif
++}
++
++/* Close the pipe of thread SELF, which is about to end.  */
++
++void
++close_wakeup_pipe (struct thread_state *self)
++{
++  if (self->has_wakeup_pipe)
++    {
++      self->has_wakeup_pipe = false;
++      delete_read_fd (self->wakeup_read_fd);
++      emacs_close (self->wakeup_read_fd);
++      emacs_close (self->wakeup_write_fd);
++    }
++}
++
++/* Make the other threads that wait in wait_reading_process_output look
++   again at the processes and at the descriptors that they can wait for.
++   If P is not NULL, do this only for the threads that wait for P.  */
++
++static void
++wake_waiting_threads (struct Lisp_Process *p)
++{
++  for (struct thread_state *thread = all_threads; thread;
++       thread = thread->next_thread)
++    if (thread != current_thread && thread->has_wakeup_pipe
++	&& !thread->wakeup_sent && (!p || thread->wait_proc == p))
++      {
++	char dummy = 0;
++	thread->wakeup_sent = true;
++	emacs_write (thread->wakeup_write_fd, &dummy, 1);
++      }
++}
++
+ static void
+ clear_waiting_thread_info (void)
+ {
+   int fd;
++  bool released = false;
+ 
+   eassert (max_desc < FD_SETSIZE);
+   for (fd = 0; fd <= max_desc; ++fd)
+     {
+       if (fd_callback_info[fd].waiting_thread == current_thread)
+-	fd_callback_info[fd].waiting_thread = NULL;
++	{
++	  fd_callback_info[fd].waiting_thread = NULL;
++	  if (!fd_callback_info[fd].thread
++	      && (fd_callback_info[fd].flags
++		  & (PROCESS_FD | NON_BLOCKING_CONNECT_FD)))
++	    released = true;
++	}
+     }
++
++  /* A thread that waits already does so without these descriptors.  */
++  if (released)
++    wake_waiting_threads (NULL);
+ }
+ 
+ /* Return TRUE if the keyboard descriptor is being monitored by the
+@@ -976,12 +1081,14 @@ void
+ update_processes_for_thread_death (Lisp_Object dying_thread)
+ {
+   Lisp_Object pair;
++  bool released = false;
+ 
+   for (pair = Vprocess_alist; !NILP (pair); pair = XCDR (pair))
+     {
+       Lisp_Object process = XCDR (XCAR (pair));
+       if (EQ (XPROCESS (process)->thread, dying_thread))
+ 	{
++	  released = true;
+ 	  struct Lisp_Process *proc = XPROCESS (process);
+ 
+ 	  pset_thread (proc, Qnil);
+@@ -993,6 +1100,9 @@ update_processes_for_thread_death (Lisp_Object dying_thread)
+ 	    fd_callback_info[proc->outfd].thread = NULL;
+ 	}
+     }
++
++  if (released)
++    wake_waiting_threads (NULL);
+ }
+ 
+ #ifdef HAVE_GETADDRINFO_A
+@@ -1466,6 +1576,8 @@ set_proc_thread (struct Lisp_Process *proc, struct thread_state *thrd)
+   eassert (proc->outfd < FD_SETSIZE);
+   if (proc->outfd >= 0)
+     fd_callback_info[proc->outfd].thread = thrd;
++  if (!thrd)
++    wake_waiting_threads (NULL);
+ }
+ 
+ DEFUN ("set-process-thread", Fset_process_thread, Sset_process_thread,
+@@ -4870,6 +4982,8 @@ deactivate_process (Lisp_Object proc)
+       if ((fd_callback_info[inchannel].flags & NON_BLOCKING_CONNECT_FD) != 0)
+ 	delete_write_fd (inchannel);
+     }
++
++  wake_waiting_threads (p);
+ }
+ 
+ 
+@@ -5307,6 +5421,12 @@ wait_reading_process_output_unwind (int data)
+   waiting_for_user_input_p = data;
+ }
+ 
++static void
++restore_wait_proc (void *wait_proc)
++{
++  current_thread->wait_proc = wait_proc;
++}
++
+ /* This is here so breakpoints can be put on it.  */
+ static void
+ wait_reading_process_output_1 (void)
+@@ -5415,6 +5535,8 @@ wait_reading_process_output (intmax_t time_limit, int nsecs, int read_kbd,
+   record_unwind_protect_int (wait_reading_process_output_unwind,
+ 			     waiting_for_user_input_p);
+   waiting_for_user_input_p = read_kbd;
++  record_unwind_protect_ptr (restore_wait_proc, current_thread->wait_proc);
++  current_thread->wait_proc = wait_proc;
+ 
+   if (TYPE_MAXIMUM (time_t) < time_limit)
+     time_limit = TYPE_MAXIMUM (time_t);
+@@ -5510,6 +5632,19 @@ wait_reading_process_output (intmax_t time_limit, int nsecs, int read_kbd,
+       }
+ #endif /* GETADDRINFO_A or GNUTLS */
+ 
++      /* Before this thread looks at its process, make sure that another
++	 thread can wake it when something changes after that.  */
++      if (child_signals_deferred)
++	{
++	  open_wakeup_pipe ();
++
++	  /* If another thread has read output of the process, only read
++	     what is there now, as when this thread had read it.  */
++	  if (wait_proc
++	      && wait_proc->nbytes_read != prev_wait_proc_nbytes_read)
++	    wait = MINIMUM;
++	}
++
+       /* Compute time from now till when time limit is up.  */
+       /* Exit if already run out.  */
+       if (wait == TIMEOUT)
+@@ -5588,6 +5723,8 @@ wait_reading_process_output (intmax_t time_limit, int nsecs, int read_kbd,
+ 	  eassert (fd < FD_SETSIZE);
+ 	  if (0 <= fd)
+ 	    FD_CLR (fd, &Atemp);
++	  if (current_thread->has_wakeup_pipe)
++	    FD_CLR (current_thread->wakeup_read_fd, &Atemp);
+ 
+ 	  timeout = make_timespec (0, 0);
+ 	  if ((thread_select (pselect, max_desc + 1,
+@@ -5688,6 +5825,10 @@ wait_reading_process_output (intmax_t time_limit, int nsecs, int read_kbd,
+       if (0 <= child_fd)
+         FD_SET (child_fd, &Available);
+ 
++      /* Another thread can also find out what this one waits for.  */
++      if (current_thread->has_wakeup_pipe)
++	FD_SET (current_thread->wakeup_read_fd, &Available);
++
+       /* If frame size has changed or the window is newly mapped,
+ 	 redisplay now, before we start to wait.  There is a race
+ 	 condition here; if a SIGIO arrives between now and the select
+@@ -5793,6 +5934,13 @@ wait_reading_process_output (intmax_t time_limit, int nsecs, int read_kbd,
+ 	    }
+ #endif
+ 
++	  /* If no other thread can wake this one, look again from time to
++	     time while there are others.  */
++	  if (child_signals_deferred && !current_thread->has_wakeup_pipe
++	      && all_threads->next_thread
++	      && (timeout.tv_sec > 0 || timeout.tv_nsec > WAKEUP_RETRY_NSEC))
++	    timeout = make_timespec (0, WAKEUP_RETRY_NSEC);
++
+ #ifdef HAVE_GNUTLS
+           /* GnuTLS buffers data internally. We need to check if some
+ 	     data is available in the buffers manually before the select.
+@@ -6134,6 +6282,7 @@ wait_reading_process_output (intmax_t time_limit, int nsecs, int read_kbd,
+ 			 delete.  Do it here.  */
+ 		      p->tick = ++process_tick;
+ 		      pset_status (p, Qfailed);
++		      wake_waiting_threads (p);
+ 		    }
+ 		}
+ #endif /* HAVE_PTYS */
+@@ -6406,6 +6555,8 @@ read_process_output (Lisp_Object proc, int channel)
+ 
+   /* Ignore carryover, it's been added by a previous iteration already.  */
+   p->nbytes_read += nbytes;
++  if (nbytes > 0)
++    wake_waiting_threads (p);
+ 
+   /* Now set NBYTES how many bytes we must decode.  */
+   nbytes += carryover;
+@@ -7872,8 +8023,9 @@ handle_deferred_child_signal (void)
+   /* Clear the flag first, so that a signal that arrives from now on
+      sets it again.  */
+   if (atomic_load (&child_signal_pending)
+-      && atomic_exchange (&child_signal_pending, false))
+-    record_child_status_changes ();
++      && atomic_exchange (&child_signal_pending, false)
++      && record_child_status_changes ())
++    wake_waiting_threads (NULL);
+ }
+ 
+ /* Defer the work of each SIGCHLD from now on.  Call this before the
+@@ -8235,6 +8387,11 @@ update_processes_for_thread_death (Lisp_Object dying_thread)
+ {
+ }
+ 
++void
++close_wakeup_pipe (struct thread_state *self)
++{
++}
++
+ /* Defined in msdos.c.  */
+ extern int sys_select (int, fd_set *, fd_set *, fd_set *,
+ 		       struct timespec *, void *);
+diff --git a/src/process.h b/src/process.h
+index 4644d31..6759409 100644
+--- a/src/process.h
++++ b/src/process.h
+@@ -312,6 +312,7 @@ extern Lisp_Object network_interface_info (Lisp_Object);
+ extern Lisp_Object remove_slash_colon (Lisp_Object);
+ 
+ extern void update_processes_for_thread_death (Lisp_Object);
++extern void close_wakeup_pipe (struct thread_state *);
+ extern void dissociate_controlling_tty (void);
+ 
+ extern int open_channel_for_module (Lisp_Object);
+diff --git a/src/thread.c b/src/thread.c
+index f8cb95b..1d2eefe 100644
+--- a/src/thread.c
++++ b/src/thread.c
+@@ -818,6 +818,7 @@ run_thread (void *state)
+   internal_condition_case (invoke_thread_function, Qt, record_thread_error);
+ 
+   update_processes_for_thread_death (Fcurrent_thread ());
++  close_wakeup_pipe (self);
+ 
+   xfree (self->m_specpdl - 1);
+   self->m_specpdl = NULL;
+diff --git a/src/thread.h b/src/thread.h
+index d0f597e..c9511b5 100644
+--- a/src/thread.h
++++ b/src/thread.h
+@@ -213,6 +213,19 @@ struct thread_state
+      It must do so ASAP.  */
+   int not_holding_lock;
+ 
++  /* The process that this thread waits for in the innermost call to
++     wait_reading_process_output, or NULL.  */
++  struct Lisp_Process *wait_proc;
++
++  /* The pipe with which another thread ends this thread's call to
++     'pselect' in wait_reading_process_output.  Only valid if
++     HAS_WAKEUP_PIPE.  WAKEUP_SENT is true if the pipe has a byte that
++     this thread hasn't read yet.  */
++  int wakeup_read_fd;
++  int wakeup_write_fd;
++  bool has_wakeup_pipe;
++  bool wakeup_sent;
++
+   /* Threads are kept on a linked list.  */
+   struct thread_state *next_thread;
+ 
+diff --git a/test/src/process-tests.el b/test/src/process-tests.el
+index 606972a..05be03a 100644
+--- a/test/src/process-tests.el
++++ b/test/src/process-tests.el
+@@ -1198,5 +1198,109 @@ Return nil if FILENAME doesn't exist."
+             (accept-process-output nil 0.01)))))
+     (should (= (call-process "sh" nil nil nil "-c" "exit 5") 5))))
+ 
++;; In each of the tests below, a thread waits for a process whose
++;; descriptor another thread has.  The main thread must not wait for
++;; processes here, because it could then read the output itself.
++
++(defun process-tests--yield-until (predicate seconds)
++  "Let other threads run until PREDICATE returns non-nil, at most SECONDS.
++Return the value of PREDICATE."
++  (let ((end (time-add nil seconds)) value)
++    (while (and (not (setq value (funcall predicate)))
++                (time-less-p nil end))
++      (thread-yield))
++    value))
++
++(defun process-tests--start-waiting (function)
++  "Start a thread that calls FUNCTION, and give it time to wait."
++  (prog1 (make-thread function)
++    (process-tests--yield-until #'ignore 0.2)))
++
++(defun process-tests--shared-cat (filter)
++  "Start a `cat' process with FILTER that each thread can wait for."
++  (let ((process (make-process :name "cat" :command '("cat") :noquery t
++                               :coding 'no-conversion :connection-type 'pipe
++                               :filter filter)))
++    (set-process-thread process nil)
++    process))
++
++(ert-deftest process-tests/output-read-by-another-thread ()
++  "A thread stops waiting when another one has read the output."
++  (skip-unless (and (featurep 'threads) (executable-find "cat")))
++  (process-tests--with-processes processes
++    (let* ((output nil)
++           (first (process-tests--shared-cat #'ignore))
++           (second (process-tests--shared-cat
++                    (lambda (_process string) (push string output))))
++           result)
++      (setq processes (list first second))
++      ;; This thread takes both descriptors.
++      (process-tests--start-waiting
++       (lambda () (accept-process-output first)))
++      (let ((thread (process-tests--start-waiting
++                     (lambda () (setq result (accept-process-output second))))))
++        (process-send-string second "x")
++        (should (process-tests--yield-until
++                 (lambda () (not (thread-live-p thread))) 10))
++        (should result)
++        (should (equal output '("x")))))))
++
++(ert-deftest process-tests/descriptor-of-a-thread-that-is-done ()
++  "A waiting thread takes the descriptors that another one gives up."
++  (skip-unless (and (featurep 'threads) (executable-find "cat")))
++  (process-tests--with-processes processes
++    (let* ((output nil)
++           (first (process-tests--shared-cat #'ignore))
++           (second (process-tests--shared-cat
++                    (lambda (_process string) (push string output)))))
++      (setq processes (list first second))
++      (let ((owner (process-tests--start-waiting
++                    (lambda () (accept-process-output first))))
++            (thread (process-tests--start-waiting
++                     (lambda () (accept-process-output second)))))
++        (process-send-string first "x")
++        (should (process-tests--yield-until
++                 (lambda () (not (thread-live-p owner))) 10))
++        (process-tests--yield-until #'ignore 0.1)
++        (should (thread-live-p thread))
++        (process-send-string second "y")
++        (should (process-tests--yield-until
++                 (lambda () (not (thread-live-p thread))) 10))
++        (should (equal output '("y")))))))
++
++(ert-deftest process-tests/unlock-while-another-thread-waits ()
++  "A waiting thread reads from a process that is no longer locked."
++  (skip-unless (and (featurep 'threads) (executable-find "cat")))
++  (dolist (thread-ends '(nil t))
++    (ert-info ((format "The thread of the process ends: %S" thread-ends))
++      (process-tests--with-processes processes
++        (let* ((output nil) (process nil) (done nil)
++               (start (lambda ()
++                        (setq process
++                              (process-tests--shared-cat
++                               (lambda (_process string)
++                                 (push string output))))
++                        (set-process-thread process (current-thread))
++                        (push process processes)))
++               owner)
++          (if (not thread-ends)
++              (funcall start)
++            (setq owner (make-thread (lambda ()
++                                       (funcall start)
++                                       (while (not done) (thread-yield)))))
++            (should (process-tests--yield-until (lambda () process) 10)))
++          (let ((thread (process-tests--start-waiting
++                         (lambda ()
++                           (while (not output)
++                             (accept-process-output nil 30))))))
++            (if (not thread-ends)
++                (set-process-thread process nil)
++              (setq done t)
++              (thread-join owner))
++            (process-send-string process "x")
++            (should (process-tests--yield-until
++                     (lambda () (not (thread-live-p thread))) 10))
++            (should (equal output '("x")))))))))
++
+ (provide 'process-tests)
+ ;;; process-tests.el ends here

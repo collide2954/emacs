@@ -1,7 +1,7 @@
 From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
 From: Brett Gilio <194427610+collide2954@users.noreply.github.com>
 Date: Sun, 27 Dec 2026 15:26:14 -0600
-Subject: [PATCH 210/213] Remove Emacs' own input methods
+Subject: [PATCH 210/231] Remove Emacs' own input methods
 
 
 diff --git a/Makefile.in b/Makefile.in
@@ -328862,10 +328862,10 @@ index 11fddfa..0000000
 -
 -;;; welsh.el ends here
 diff --git a/lisp/loadup.el b/lisp/loadup.el
-index 883de27..5673045 100644
+index 2cc2e75..d917cb2 100644
 --- a/lisp/loadup.el
 +++ b/lisp/loadup.el
-@@ -366,7 +366,6 @@
+@@ -377,7 +377,6 @@
  
  ;; This file doesn't exist when building a development version of Emacs
  ;; from the repository.  It is generated just after temacs is built.

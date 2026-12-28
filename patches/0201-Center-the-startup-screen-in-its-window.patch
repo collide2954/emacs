@@ -1,7 +1,7 @@
 From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
 From: Brett Gilio <194427610+collide2954@users.noreply.github.com>
 Date: Mon, 28 Dec 2026 17:30:21 +0000
-Subject: [PATCH 201/201] Center the startup screen in its window
+Subject: [PATCH 201/231] Center the startup screen in its window
 
 * lisp/startup.el (startup--from-center, startup--center): New functions.
 (startup--insert-text): Center the rows as one block.
@@ -149,10 +149,10 @@ index 9dd4c7b..407cd44 100644
  
        ;; Display the input that we set up in the buffer.
 diff --git a/test/misc/test-personal-defaults.el b/test/misc/test-personal-defaults.el
-index c312ab1..f57018e 100644
+index 66a8590..079b810 100644
 --- a/test/misc/test-personal-defaults.el
 +++ b/test/misc/test-personal-defaults.el
-@@ -525,6 +525,40 @@ The new Emacs runs in a terminal of its own."
+@@ -527,6 +527,40 @@ The new Emacs runs in a terminal of its own."
                      (featurep 'cl-lib) (featurep 'ring) (featurep 'subr-x)))))
      (should (equal (buffer-string) "(t t t t nil nil nil)"))))
  

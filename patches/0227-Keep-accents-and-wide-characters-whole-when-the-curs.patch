@@ -1,7 +1,7 @@
 From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
 From: Brett Gilio <194427610+collide2954@users.noreply.github.com>
 Date: Mon, 28 Dec 2026 19:37:45 +0000
-Subject: [PATCH 227/229] Keep accents and wide characters whole when the
+Subject: [PATCH 227/231] Keep accents and wide characters whole when the
  cursor of a terminal moves
 
 After the cursor moved, new text went in between the last character and

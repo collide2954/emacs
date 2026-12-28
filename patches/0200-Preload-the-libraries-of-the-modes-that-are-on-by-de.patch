@@ -1,7 +1,7 @@
 From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
 From: Brett Gilio <194427610+collide2954@users.noreply.github.com>
 Date: Mon, 28 Dec 2026 16:52:17 +0000
-Subject: [PATCH 200/201] Preload the libraries of the modes that are on by
+Subject: [PATCH 200/231] Preload the libraries of the modes that are on by
  default
 
 * lisp/loadup.el: Load filenotify, autorevert, pixel-scroll and which-key.
@@ -48,17 +48,18 @@ index d69fa91..8dfa0d7 100644
  (defvar file-notify-debug nil
    "Use for debug messages.")
 diff --git a/lisp/loadup.el b/lisp/loadup.el
-index 628280b..d2c38f3 100644
+index 628280b..69d204e 100644
 --- a/lisp/loadup.el
 +++ b/lisp/loadup.el
-@@ -383,6 +383,12 @@
+@@ -383,6 +383,13 @@
  (load "one-line-echo")
  (load "paren")
  
 +;; The modes that `command-line' turns on.
 +(load "filenotify")
 +(load "autorevert")
-+(load "pixel-scroll")
++(if (fboundp 'x-create-frame)           ; Needs mwheel, loaded above.
++    (load "pixel-scroll"))
 +(load "which-key")
 +
  (load "emacs-lisp/shorthands")
@@ -109,10 +110,10 @@ index a1df8ed..60bf51b 100644
    :package-version '(which-key . "1.0") :version "30.1")
  
 diff --git a/test/misc/test-personal-defaults.el b/test/misc/test-personal-defaults.el
-index b0e276d..c312ab1 100644
+index b0e276d..66a8590 100644
 --- a/test/misc/test-personal-defaults.el
 +++ b/test/misc/test-personal-defaults.el
-@@ -513,6 +513,18 @@ The new Emacs runs in a terminal of its own."
+@@ -513,6 +513,20 @@ The new Emacs runs in a terminal of its own."
                          t)
                    (null window-system))))))
  
@@ -124,7 +125,9 @@ index b0e276d..c312ab1 100644
 +     "-Q" "--batch" "--eval"
 +     (prin1-to-string
 +      '(prin1 (list (featurep 'which-key) (featurep 'autorevert)
-+                    (featurep 'filenotify) (featurep 'pixel-scroll)
++                    (featurep 'filenotify)
++                    ;; Only an Emacs with frames of its own needs this one.
++                    (eq (featurep 'pixel-scroll) (fboundp 'x-create-frame))
 +                    (featurep 'cl-lib) (featurep 'ring) (featurep 'subr-x)))))
 +    (should (equal (buffer-string) "(t t t t nil nil nil)"))))
 +

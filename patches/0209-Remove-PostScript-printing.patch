@@ -1,7 +1,7 @@
 From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
 From: Brett Gilio <194427610+collide2954@users.noreply.github.com>
 Date: Sun, 27 Dec 2026 15:26:14 -0600
-Subject: [PATCH 209/213] Remove PostScript printing
+Subject: [PATCH 209/231] Remove PostScript printing
 
 
 diff --git a/doc/emacs/emacs.texi b/doc/emacs/emacs.texi
@@ -387,6 +387,52 @@ index 742f4e5..e3ddf14 100644
    "Function called by `todo-print-buffer' to print Todo mode buffers.
  Called with one argument which can either be:
  - a string, naming a file to save the print image to.
+diff --git a/lisp/dos-w32.el b/lisp/dos-w32.el
+index 47295ea..f4caee2 100644
+--- a/lisp/dos-w32.el
++++ b/lisp/dos-w32.el
+@@ -253,7 +253,7 @@ filesystem mounted on drive Z:, FILESYSTEM could be \"Z:\"."
+ 	(delete (w32-untranslated-canonical-name filesystem)
+ 		w32-untranslated-filesystem-list)))
+ 
+-;;; Support for printing under DOS/Windows, see lpr.el and ps-print.el.
++;;; Support for printing under DOS/Windows, see lpr.el.
+ 
+ (define-obsolete-variable-alias 'direct-print-region-use-command-dot-com
+   'w32-direct-print-region-use-command-dot-com "24.4")
+@@ -411,32 +411,6 @@ indicates a specific program should be invoked."
+ (when (memq system-type '(ms-dos windows-nt))
+   (setq lpr-headers-switches "(page headers are not supported)"))
+ 
+-(defvar ps-printer-name)
+-
+-(define-obsolete-function-alias 'direct-ps-print-region-function
+-  'w32-direct-ps-print-region-function "24.4")
+-(defun w32-direct-ps-print-region-function (start end
+-                                                  &optional lpr-prog
+-                                                  delete-text buf display
+-                                                  &rest rest)
+-  "DOS/Windows-specific function to print the region on a PostScript printer.
+-Writes the region to the device or file which is a value of
+-`ps-printer-name' (which see), unless the value of `ps-lpr-command'
+-indicates a specific program should be invoked."
+-
+-  (let ((printer (or (and (boundp 'dos-ps-printer)
+-			  (stringp (symbol-value 'dos-ps-printer))
+-			  (symbol-value 'dos-ps-printer))
+-		     ps-printer-name
+-		     (default-printer-name))))
+-    (w32-direct-print-region-helper printer start end lpr-prog
+-                                    delete-text buf display rest)))
+-
+-;(setq ps-lpr-command "gs")
+-
+-;(setq ps-lpr-switches '("-q" "-dNOPAUSE" "-sDEVICE=epson" "-r240x60"
+-;			  "-sOutputFile=LPT1"))
+-
+ (provide 'dos-w32)
+ 
+ ;;; dos-w32.el ends here
 diff --git a/lisp/menu-bar.el b/lisp/menu-bar.el
 index 37de098..131f09e 100644
 --- a/lisp/menu-bar.el

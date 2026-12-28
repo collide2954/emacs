@@ -1,7 +1,7 @@
 From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
 From: Brett Gilio <194427610+collide2954@users.noreply.github.com>
 Date: Mon, 28 Dec 2026 19:31:42 +0000
-Subject: [PATCH 226/229] Redisplay less often while a process prints a lot
+Subject: [PATCH 226/231] Redisplay less often while a process prints a lot
 
 Emacs redisplayed after each 4 KB from a process on a pseudoterminal, and
 Term redisplayed once more itself.  For a program that prints a lot this
@@ -161,7 +161,7 @@ index 1a3cb10..f5ab3da 100644
  	       doc: /* Non-nil to optimize the insertion of process output.
  We skip calling `internal-default-process-filter' and don't allocate
 diff --git a/test/misc/test-personal-defaults.el b/test/misc/test-personal-defaults.el
-index c506865..8c4dfc2 100644
+index 7acef76..b1c627f 100644
 --- a/test/misc/test-personal-defaults.el
 +++ b/test/misc/test-personal-defaults.el
 @@ -281,6 +281,39 @@ The new Emacs runs in a terminal of its own."
