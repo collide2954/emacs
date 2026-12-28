@@ -49,3 +49,4 @@
 0149-Record-all-changes-of-set-text-properties-for-undo.patch
 0150-Let-undo-restore-a-comment-that-uncomment-region-cut.patch
 0151-Don-t-write-past-the-saved-groups-of-a-POSIX-search.patch
+0152-Add-a-GNOME-header-bar-with-a-menu-button.patch

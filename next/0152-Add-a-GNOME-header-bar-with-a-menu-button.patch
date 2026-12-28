@@ -1,0 +1,327 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Brett Gilio <194427610+collide2954@users.noreply.github.com>
+Date: Mon, 28 Dec 2026 04:34:12 +0000
+Subject: [PATCH] Add a GNOME header bar with a menu button
+
+Each new frame of a PGTK build has a header bar in place of the title
+bar, with the name of the buffer and a button for the whole menu bar.
+
+* src/pgtkfns.c (syms_of_pgtkfns) <pgtk-use-header-bar>: New variable.
+(Fx_create_frame): Start without a menu bar if it is set.
+* src/gtkutil.c (xg_menu_button_cb, xg_add_header_bar): New functions.
+(xg_create_frame_widgets, xg_create_frame_outer_widgets): Use the latter.
+* src/pgtkterm.h (struct pgtk_output): New member menu_button.
+* src/pgtkterm.c (pgtk_set_parent_frame): Clear it.
+* src/pgtkmenu.c (create_and_show_popup_menu): Open the menu below the
+button.
+* src/xdisp.c (syms_of_xdisp) [HAVE_PGTK]: Shorten the frame title.
+* lisp/term/pgtk-win.el (pgtk-open-header-bar-menu): New command.
+(pgtk-menu-bar-open): Use it.
+* lisp/cus-start.el (standard): Add pgtk-use-header-bar.
+* doc/emacs/frames.texi (Menu Bars):
+* doc/emacs/screen.texi (Menu Bar): Describe the header bar.
+* test/misc/test-personal-defaults.el (personal-defaults-header-bar):
+New test.
+
+diff --git a/doc/emacs/frames.texi b/doc/emacs/frames.texi
+index bf2e623..c41a670 100644
+--- a/doc/emacs/frames.texi
++++ b/doc/emacs/frames.texi
+@@ -1343,6 +1343,18 @@ Or you can enable @code{context-menu-mode} and customize the variable
+ menu bar.  @xref{X Resources}, for how to customize the menu bar
+ menus' visual appearance.
+ 
++@cindex header bar of a frame
++@cindex menu button, in the header bar
++@findex pgtk-open-header-bar-menu
++@vindex pgtk-use-header-bar
++  If Emacs was built with PGTK, each new frame has a @dfn{header bar} in
++place of the title bar.  It shows the name of the buffer and a menu
++button, which opens the whole menu bar as one menu.  @key{F10} opens the
++same menu (@code{pgtk-open-header-bar-menu}).  Such a frame starts
++without a menu bar.  To get the title bar and the menu bar back, set
++@code{pgtk-use-header-bar} to @code{nil} in your early init file
++(@pxref{Early Init File}).
++
+ @node Tool Bars
+ @section Tool Bars
+ @cindex tool bar mode
+diff --git a/doc/emacs/screen.texi b/doc/emacs/screen.texi
+index 42034a2..a9020fa 100644
+--- a/doc/emacs/screen.texi
++++ b/doc/emacs/screen.texi
+@@ -303,6 +303,10 @@ can invoke by clicking on the mode line.
+ can use to perform common operations.  There's no need to list them
+ here, as you can more easily see them yourself.
+ 
++  If Emacs was built with PGTK, a new frame has a header bar instead,
++and the menu button in it opens the whole menu bar as one menu
++(@pxref{Menu Bars}).
++
+   On a display that supports a mouse, you can use the mouse to choose a
+ command from the menu bar.  An arrow on the right edge of a menu item
+ means it leads to a subsidiary menu, or @dfn{submenu}.  A @samp{...}
+diff --git a/lisp/cus-start.el b/lisp/cus-start.el
+index bf5b331..dd66f8f 100644
+--- a/lisp/cus-start.el
++++ b/lisp/cus-start.el
+@@ -868,6 +868,7 @@ since it could result in memory overflow and make Emacs crash."
+ 	     (x-bitmap-file-path installation
+ 				 (repeat (directory :format "%v")))
+ 	     (x-gtk-use-old-file-dialog menu boolean "22.1")
++	     (pgtk-use-header-bar frames boolean "31.1")
+ 	     (x-gtk-show-hidden-files menu boolean "22.1")
+ 	     (x-gtk-file-dialog-help-text menu boolean "22.1")
+ 	     (x-gtk-use-system-tooltips tooltip boolean "23.3")
+@@ -910,6 +911,8 @@ since it could result in memory overflow and make Emacs crash."
+ 		   (featurep 'ns))
+                   ((string-prefix-p "haiku-" sym-name)
+                    (featurep 'haiku))
++                  ((string-prefix-p "pgtk-" sym-name)
++                   (featurep 'pgtk))
+                   ((eq symbol 'process-error-pause-time)
+                    (not (eq system-type 'ms-dos)))
+                   ((eq symbol 'x-gtk-use-native-input)
+diff --git a/lisp/term/pgtk-win.el b/lisp/term/pgtk-win.el
+index 80f3f7b..4b69fd5 100644
+--- a/lisp/term/pgtk-win.el
++++ b/lisp/term/pgtk-win.el
+@@ -348,7 +348,19 @@ This uses `icon-map-list' to map icon file names to stock icon names."
+ 	 (fboundp 'accelerate-menu))
+     (accelerate-menu frame))
+    (t
+-    (popup-menu (mouse-menu-bar-map) last-nonmenu-event))))
++    (pgtk-open-header-bar-menu frame))))
++
++(declare-function tab-bar-menu-bar "tab-bar" (event))
++
++(defun pgtk-open-header-bar-menu (&optional frame)
++  "Show the whole menu bar of FRAME as one menu.
++The menu opens below the menu button in the header bar.  If FRAME shows
++no header bar, the menu opens in its top left corner."
++  (interactive)
++  ;; This position stands for the button.  See `create_and_show_popup_menu'.
++  (tab-bar-menu-bar (list '(-1 -1) (or frame (selected-frame)))))
++
++(global-set-key [header-bar-menu] #'pgtk-open-header-bar-menu)
+ 
+ (defun pgtk-device-class (name)
+   "Return the device class of NAME.
+diff --git a/src/gtkutil.c b/src/gtkutil.c
+index 8ec3d9c..3065550 100644
+--- a/src/gtkutil.c
++++ b/src/gtkutil.c
+@@ -1570,6 +1570,72 @@ delete_cb (GtkWidget *widget,
+ }
+ #endif
+ 
++#ifdef HAVE_PGTK
++/* Tell Emacs that the user clicked BUTTON, the menu button in the header
++   bar of the frame DATA.  */
++
++static void
++xg_menu_button_cb (GtkButton *button, gpointer data)
++{
++  struct frame *f = data;
++  struct pgtk_display_info *dpyinfo = FRAME_DISPLAY_INFO (f);
++  GdkEvent *click = gtk_get_current_event ();
++  struct input_event event;
++
++  /* GTK needs the click to open the menu.  */
++  if (click != NULL)
++    {
++      if (dpyinfo->last_click_event != NULL)
++	gdk_event_free (dpyinfo->last_click_event);
++      dpyinfo->last_click_event = click;
++    }
++
++  EVENT_INIT (event);
++  event.kind = MENU_BAR_EVENT;
++  XSETFRAME (event.frame_or_window, f);
++  event.arg = Qheader_bar_menu;
++  kbd_buffer_store_event (&event);
++}
++
++/* Give WTOP, the new top-level window of frame F, a header bar with the
++   title and a menu button.  */
++
++static void
++xg_add_header_bar (struct frame *f, GtkWidget *wtop)
++{
++  f->output_data.xp->menu_button = NULL;
++
++  if (!pgtk_use_header_bar || f->tooltip || FRAME_OVERRIDE_REDIRECT (f))
++    return;
++
++  GtkWidget *bar = gtk_header_bar_new ();
++  gtk_header_bar_set_show_close_button (GTK_HEADER_BAR (bar), TRUE);
++  gtk_header_bar_set_has_subtitle (GTK_HEADER_BAR (bar), FALSE);
++  /* From here on GTK gives the bar each new title of the window.  At first
++     it gives the window the title of the bar.  */
++  gtk_header_bar_set_title (GTK_HEADER_BAR (bar),
++			    gtk_window_get_title (GTK_WINDOW (wtop)));
++
++  /* The menu does not work in a frame that has only a minibuffer.  */
++  if (!FRAME_MINIBUF_ONLY_P (f))
++    {
++      GtkWidget *button
++	= gtk_button_new_from_icon_name ("open-menu-symbolic",
++					 GTK_ICON_SIZE_BUTTON);
++      gtk_widget_set_tooltip_text (button, "Main Menu");
++      /* The keyboard focus belongs to the text.  */
++      gtk_widget_set_can_focus (button, FALSE);
++      g_signal_connect (G_OBJECT (button), "clicked",
++			G_CALLBACK (xg_menu_button_cb), f);
++      gtk_header_bar_pack_end (GTK_HEADER_BAR (bar), button);
++      f->output_data.xp->menu_button = button;
++    }
++
++  gtk_widget_show_all (bar);
++  gtk_window_set_titlebar (GTK_WINDOW (wtop), bar);
++}
++#endif
++
+ /* Create and set up the GTK widgets for frame F.
+    Return true if creation succeeded.  */
+ 
+@@ -1660,6 +1726,10 @@ xg_create_frame_widgets (struct frame *f)
+   if (title)
+     gtk_window_set_title (GTK_WINDOW (wtop), title);
+ 
++#ifdef HAVE_PGTK
++  xg_add_header_bar (f, wtop);
++#endif
++
+   if (FRAME_UNDECORATED (f))
+     {
+       gtk_window_set_decorated (GTK_WINDOW (wtop), FALSE);
+@@ -1864,6 +1934,8 @@ xg_create_frame_outer_widgets (struct frame *f)
+   if (title)
+     gtk_window_set_title (GTK_WINDOW (wtop), title);
+ 
++  xg_add_header_bar (f, wtop);
++
+   if (FRAME_UNDECORATED (f))
+     {
+       gtk_window_set_decorated (GTK_WINDOW (wtop), FALSE);
+diff --git a/src/pgtkfns.c b/src/pgtkfns.c
+index 4257dc4..54901bb 100644
+--- a/src/pgtkfns.c
++++ b/src/pgtkfns.c
+@@ -1509,7 +1509,7 @@ DEFUN ("x-create-frame", Fx_create_frame, Sx_create_frame, 1, 1, 0,
+      the values of the mode variables.  */
+ 
+   gui_default_parameter (f, parms, Qmenu_bar_lines,
+-			 NILP (Vmenu_bar_mode)
++			 NILP (Vmenu_bar_mode) || pgtk_use_header_bar
+ 			 ? make_fixnum (0) : make_fixnum (1),
+ 			 NULL, NULL, RES_TYPE_NUMBER);
+   gui_default_parameter (f, parms, Qtab_bar_lines,
+@@ -3868,6 +3868,15 @@ syms_of_pgtkfns (void)
+   tip_last_parms = Qnil;
+   staticpro (&tip_last_parms);
+ 
++  DEFSYM (Qheader_bar_menu, "header-bar-menu");
++
++  DEFVAR_BOOL ("pgtk-use-header-bar", pgtk_use_header_bar,
++    doc: /* Non-nil means new frames get a header bar with a menu button.
++The header bar replaces the title bar, and new frames then show the menu
++bar only if you turn on `menu-bar-mode' yourself.  Set this in your early
++init file to change it for the first frame.  */);
++  pgtk_use_header_bar = true;
++
+   /* This is not ifdef:ed, so other builds than GTK can customize it.  */
+   DEFVAR_BOOL ("x-gtk-use-old-file-dialog", x_gtk_use_old_file_dialog,
+ 	       doc: /* SKIP: real doc in xfns.c.  */);
+diff --git a/src/pgtkmenu.c b/src/pgtkmenu.c
+index 29458ca..7ff8e71 100644
+--- a/src/pgtkmenu.c
++++ b/src/pgtkmenu.c
+@@ -529,6 +529,7 @@ create_and_show_popup_menu (struct frame *f, widget_value * first_wv,
+ 			    int x, int y, bool for_click)
+ {
+   GtkWidget *menu;
++  GtkWidget *button = FRAME_OUTPUT_DATA (f)->menu_button;
+   specpdl_ref specpdl_count = SPECPDL_INDEX ();
+ 
+   eassert (FRAME_PGTK_P (f));
+@@ -546,6 +547,12 @@ create_and_show_popup_menu (struct frame *f, widget_value * first_wv,
+   if (for_click)
+     gtk_menu_popup_at_pointer (GTK_MENU (menu),
+ 			       FRAME_DISPLAY_INFO (f)->last_click_event);
++  /* `pgtk-open-header-bar-menu' uses a position above and to the left of
++     the frame to put the menu below the button in the header bar.  */
++  else if (x < 0 && y < 0 && button != NULL && gtk_widget_get_mapped (button))
++    gtk_menu_popup_at_widget (GTK_MENU (menu), button,
++			      GDK_GRAVITY_SOUTH_EAST, GDK_GRAVITY_NORTH_EAST,
++			      FRAME_DISPLAY_INFO (f)->last_click_event);
+   else
+     {
+       GdkRectangle rect;
+diff --git a/src/pgtkterm.c b/src/pgtkterm.c
+index bcd3695..f968761 100644
+--- a/src/pgtkterm.c
++++ b/src/pgtkterm.c
+@@ -1024,6 +1024,7 @@ pgtk_set_parent_frame (struct frame *f, Lisp_Object new_value,
+ 	    FRAME_OUTPUT_DATA (f)->vbox_widget = NULL;
+ 	    FRAME_OUTPUT_DATA (f)->hbox_widget = NULL;
+ 	    FRAME_OUTPUT_DATA (f)->menubar_widget = NULL;
++	    FRAME_OUTPUT_DATA (f)->menu_button = NULL;
+ 	    FRAME_OUTPUT_DATA (f)->toolbar_widget = NULL;
+ 	    FRAME_OUTPUT_DATA (f)->ttip_widget = NULL;
+ 	    FRAME_OUTPUT_DATA (f)->ttip_lbl = NULL;
+diff --git a/src/pgtkterm.h b/src/pgtkterm.h
+index abf16b3..dc9a014 100644
+--- a/src/pgtkterm.h
++++ b/src/pgtkterm.h
+@@ -388,6 +388,8 @@ struct pgtk_output
+   GtkWidget *hbox_widget;
+   /* The menubar in this frame.  */
+   GtkWidget *menubar_widget;
++  /* The menu button in the header bar of this frame, or NULL.  */
++  GtkWidget *menu_button;
+   /* The tool bar in this frame  */
+   GtkWidget *toolbar_widget;
+   /* True if tool bar is packed into the hbox widget (i.e. vertical).  */
+diff --git a/src/xdisp.c b/src/xdisp.c
+index 52769e3..cd60b5c 100644
+--- a/src/xdisp.c
++++ b/src/xdisp.c
+@@ -38693,6 +38693,10 @@ iconified frames.  */);
+     = list (empty_unibyte_string,
+ 	    build_string ("%b - GNU Emacs at "),
+ 	    intern_c_string ("system-name"));
++#ifdef HAVE_PGTK
++  /* GNOME already shows which program a window belongs to.  */
++  icon_title_name_format = build_string ("%b");
++#endif
+   Vicon_title_format
+     = Vframe_title_format
+     = list (intern_c_string ("multiple-frames"),
+diff --git a/test/misc/test-personal-defaults.el b/test/misc/test-personal-defaults.el
+index 73dc55d..e5f6d36 100644
+--- a/test/misc/test-personal-defaults.el
++++ b/test/misc/test-personal-defaults.el
+@@ -276,6 +276,22 @@ The new Emacs runs in a terminal of its own."
+               (list which-key-mode shown)))
+           '(t t))))
+ 
++(ert-deftest personal-defaults-header-bar ()
++  "New windows have a header bar with a menu button and a short title."
++  (skip-unless (featurep 'pgtk))
++  (should pgtk-use-header-bar)
++  (should (equal (key-binding [header-bar-menu]) 'pgtk-open-header-bar-menu))
++  (should (equal frame-title-format '(multiple-frames "%b" "%b")))
++  ;; The menu lists Help last, and has no heading.
++  (let (menu)
++    (cl-letf (((symbol-function 'popup-menu) (lambda (map &rest _) (setq menu map))))
++      (pgtk-open-header-bar-menu))
++    (should (get-text-property 0 'hide (keymap-prompt menu)))
++    (let (keys)
++      (map-keymap (lambda (key _) (push key keys)) menu)
++      (should (memq 'file keys))
++      (should (eq (car keys) 'help-menu)))))
++
+ (provide 'test-personal-defaults)
+ 
+ ;;; test-personal-defaults.el ends here
