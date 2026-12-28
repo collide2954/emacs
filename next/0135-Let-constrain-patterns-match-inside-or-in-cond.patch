@@ -1,0 +1,54 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Brett Gilio <194427610+collide2954@users.noreply.github.com>
+Date: Mon, 28 Dec 2026 02:40:46 +0000
+Subject: [PATCH] Let constrain patterns match inside or in cond*
+
+The arm (constrain VAR EXP) of an `or' pattern tested EXP before VAR had
+its value, so that VAR was always nil.
+
+diff --git a/lisp/emacs-lisp/cond-star.el b/lisp/emacs-lisp/cond-star.el
+index a9b4612..2125944 100644
+--- a/lisp/emacs-lisp/cond-star.el
++++ b/lisp/emacs-lisp/cond-star.el
+@@ -775,8 +775,12 @@ whether SUBPAT (as well as the subpatterns that contain/precede it) matches,"
+                 (cond*-subpat (cadr subpat) cdr-ignore bindings inside-or
+                               backtrack-aliases data)))
+            (cons (car result)
+-                 ;; This is the test condition.
+-                 (cond*-bind-around (car result) (nth 2 subpat)))))
++                 ;; Inside `or', the first condition also sets the
++                 ;; backtrack alias of the variable for the second one,
++                 ;; which is the test condition.
++                 (cond*-and (list (cdr result)
++                                  (cond*-bind-around (car result)
++                                                     (nth 2 subpat)))))))
+         (t
+          (byte-compile-warn-x subpat "Undefined pattern type `%s' in `cond*'" (car subpat)))))
+ 
+diff --git a/test/lisp/emacs-lisp/cond-star-tests.el b/test/lisp/emacs-lisp/cond-star-tests.el
+index fd6f183..7bbdd7e 100644
+--- a/test/lisp/emacs-lisp/cond-star-tests.el
++++ b/test/lisp/emacs-lisp/cond-star-tests.el
+@@ -72,4 +72,22 @@
+                      (t (car x)))))))
+ 
+ 
++(ert-deftest cond-star-constrain-in-or ()
++  "Check `constrain' as an arm of `or'."
++  (dolist (x '(4 5 6))
++    (should (equal (cond* ((match* (or (constrain w (eql w 4))
++                                       (constrain w (eql w 5)))
++                                   x)
++                           (list w))
++                          (t 'other))
++                   (if (= x 6) 'other (list x)))))
++  (should (equal (cond* ((match* (or `(1 ,(constrain y (consp y)))
++                                     `(,(constrain y (numberp y)) ,_))
++                                 '(1 2))
++                         y))
++                 1))
++  (should (equal (cond* ((match* `(,x ,(constrain y (eql y x))) '(3 3))
++                         (list x y)))
++                 '(3 3))))
++
+ ;;; cond-star-tests.el ends here

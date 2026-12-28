@@ -1,0 +1,64 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Brett Gilio <194427610+collide2954@users.noreply.github.com>
+Date: Mon, 28 Dec 2026 02:28:14 +0000
+Subject: [PATCH] Let cl-substitute replace elements that only match the new
+ item
+
+(cl-substitute 5 5 '(1 7 9) :test #'<) returned the sequence unchanged,
+because the function took equal OLD and NEW as nothing to do, also when
+:test, :test-not or :key lets OLD match other elements.
+
+diff --git a/lisp/emacs-lisp/cl-seq.el b/lisp/emacs-lisp/cl-seq.el
+index 8c24481..e132e29 100644
+--- a/lisp/emacs-lisp/cl-seq.el
++++ b/lisp/emacs-lisp/cl-seq.el
+@@ -89,6 +89,11 @@
+     (cl-if (eq (not (funcall cl-if ,x)) cl-if-not))
+     (t (eql ,item ,x))))
+ 
++(defmacro cl--default-test-p () ;cl-test cl-if cl-key.
++  "Whether elements are compared with an item by `eql', without a key."
++  (declare (debug edebug-forms))
++  '(not (or cl-test cl-if cl-key)))
++
+ (defmacro cl--check-test (item x)       ;all of the above.
+   (declare (debug edebug-forms))
+   `(cl--check-test-nokey ,item (cl--check-key ,x)))
+@@ -425,7 +430,7 @@ to avoid corrupting the original SEQ.
+   (declare (important-return-value t))
+   (cl--parsing-keywords ( :test :test-not :key :if :if-not :count
+                           (:start 0) :end :from-end) ()
+-    (if (or (eq old new)
++    (if (or (and (eq old new) (cl--default-test-p))
+ 	    (<= (or cl-count (setq cl-from-end nil
+                                    cl-count (length seq))) 0))
+         seq
+@@ -472,7 +477,8 @@ This is a destructive function; it reuses the storage of SEQ whenever possible.
+     (let* ((stringp (stringp seq))
+            (seq (if (stringp seq) (string-to-vector seq) seq))
+            (len (length seq)))
+-      (or (eq old new) (<= (or cl-count (setq cl-count len)) 0)
++      (or (and (eq old new) (cl--default-test-p))
++          (<= (or cl-count (setq cl-count len)) 0)
+           (if (and (listp seq) (or (not cl-from-end) (>= cl-count len)))
+               (let ((p (nthcdr cl-start seq)))
+                 (setq cl-end (- (or cl-end len) cl-start))
+diff --git a/test/lisp/emacs-lisp/cl-seq-tests.el b/test/lisp/emacs-lisp/cl-seq-tests.el
+index 702fa4f..6858527 100644
+--- a/test/lisp/emacs-lisp/cl-seq-tests.el
++++ b/test/lisp/emacs-lisp/cl-seq-tests.el
+@@ -483,6 +483,14 @@ Additionally register an `ert-info' to help identify test failures."
+                                    nil)
+                            subst))))))))
+ 
++(ert-deftest cl-seq-substitute-same-item-test ()
++  "Check substitution of an item for elements that only match it."
++  (dolist (fun '(cl-substitute cl-nsubstitute))
++    (should (equal (funcall fun 5 5 (list 1 7 9) :test #'<) '(1 5 5)))
++    (should (equal (funcall fun 3 3 (list 1 3 4) :test-not #'eql) '(3 3 3)))
++    (should (equal (funcall fun 3 3 (vector 3 4) :key #'1-) [3 3]))
++    (should (equal (funcall fun 3 3 (list 3 4)) '(3 4)))))
++
+ (ert-deftest cl-lib-test-mismatch ()
+   (should (eql (cl-mismatch "" "") nil))
+   (should (eql (cl-mismatch "" "a") 0))

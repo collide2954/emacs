@@ -1,0 +1,66 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Brett Gilio <194427610+collide2954@users.noreply.github.com>
+Date: Mon, 28 Dec 2026 02:40:46 +0000
+Subject: [PATCH] Don't lose &rest arguments of an inlined cl-defsubst
+
+In compiled code, a function from `cl-defsubst' and a constructor from
+`cl-defstruct' with &rest took the list of argument forms as one call:
+(F 1 2 3) evaluated (2 3), so that the &rest arguments were lost.
+
+diff --git a/lisp/emacs-lisp/cl-macs.el b/lisp/emacs-lisp/cl-macs.el
+index 2cc9b16..e8aa5cc 100644
+--- a/lisp/emacs-lisp/cl-macs.el
++++ b/lisp/emacs-lisp/cl-macs.el
+@@ -3007,6 +3007,7 @@ The function's arguments should be treated as immutable.
+   (declare (debug cl-defun) (indent 2))
+   (let* ((argns (cl--arglist-args args))
+ 	 (real-args (if (eq '&cl-defs (car args)) (cddr args) args))
++         (rest-arg (cadr (or (memq '&rest args) (memq '&body args))))
+          (p argns)
+          ;; (pbody (cons 'progn body))
+          )
+@@ -3028,7 +3029,14 @@ The function's arguments should be treated as immutable.
+              (cl--defsubst-expand
+               ',argns '(cl-block ,name ,@(cdr (macroexp-parse-body body)))
+               nil
+-              ,(and (memq '&key args) 'cl-whole) nil ,@argns)))
++              ,(and (memq '&key args) 'cl-whole) nil
++              ,@(mapcar (lambda (arg)
++                          ;; The compiler macro has a list of forms here,
++                          ;; and the function needs a list of values.
++                          (if (and rest-arg (eq arg rest-arg))
++                              `(and ,arg (cons 'list ,arg))
++                            arg))
++                        argns))))
+        (cl-defun ,name ,args ,@body))))
+ 
+ (defun cl--defsubst-expand (argns body _simple whole _unsafe &rest argvs)
+diff --git a/test/lisp/emacs-lisp/cl-macs-tests.el b/test/lisp/emacs-lisp/cl-macs-tests.el
+index 2d764f8..28df45c 100644
+--- a/test/lisp/emacs-lisp/cl-macs-tests.el
++++ b/test/lisp/emacs-lisp/cl-macs-tests.el
+@@ -1015,4 +1015,24 @@ See Bug#57915."
+   (should (cl-typep '* 'cl-lib-test-type))
+   (should-not (cl-typep 1 'cl-lib-test-type)))
+ 
++(cl-defsubst cl-macs-tests--rest (a &rest rest) (list a rest))
++(cl-defsubst cl-macs-tests--rest-key (&rest rest &key a (b 2)) (list rest a b))
++(cl-defstruct (cl-macs-tests--rest-struct
++               (:constructor cl-macs-tests--make-rest (a &optional b &rest c)))
++  a b c)
++
++(ert-deftest cl-macs-inline-rest ()
++  "Check that inlined functions get their &rest arguments."
++  (dolist (form '((cl-macs-tests--rest 1)
++                  (cl-macs-tests--rest 1 2)
++                  (cl-macs-tests--rest 1 (+ 1 1) (list 3) 'x)
++                  (cl-macs-tests--rest-key)
++                  (cl-macs-tests--rest-key :b 5 :a 6)
++                  (cl-macs-tests--make-rest 1)
++                  (cl-macs-tests--make-rest 1 2 3 (+ 2 2))))
++    (ert-info ((prin1-to-string form) :prefix "form: ")
++      (should (equal (funcall (byte-compile `(lambda () ,form)))
++                     (apply (car form) (mapcar (lambda (arg) (eval arg t))
++                                               (cdr form))))))))
++
+ ;;; cl-macs-tests.el ends here

@@ -1,0 +1,95 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Brett Gilio <194427610+collide2954@users.noreply.github.com>
+Date: Mon, 28 Dec 2026 02:35:40 +0000
+Subject: [PATCH] Run the :success handler of condition-case in a generator
+
+`iter-lambda' and the like took `:success' for the name of an error, so
+that the handler never ran if the protected form yields.
+
+diff --git a/lisp/emacs-lisp/generator.el b/lisp/emacs-lisp/generator.el
+index 7c170ec..09a58ca 100644
+--- a/lisp/emacs-lisp/generator.el
++++ b/lisp/emacs-lisp/generator.el
+@@ -256,10 +256,17 @@ the CPS state machinery."
+     ;; function.
+ 
+     (`(condition-case ,var ,bodyform . ,handlers)
+-      (cps--with-value-wrapper
+-          (cps--make-condition-wrapper var next-state handlers)
+-        (cps--transform-1 bodyform
+-                          next-state)))
++      (let* ((success (assq :success handlers))
++             ;; Outside `cps--with-value-wrapper', because the other
++             ;; handlers don't cover the success handler.
++             (body-next-state (if success
++                                  (cps--make-success-state
++                                   var next-state (cdr success))
++                                next-state)))
++        (cps--with-value-wrapper
++            (cps--make-condition-wrapper var next-state
++                                         (remq success handlers))
++          (cps--transform-1 bodyform body-next-state))))
+ 
+     ;; Process `if'.
+ 
+@@ -540,6 +547,21 @@ the CPS state machinery."
+                         ,cps--state-symbol
+                         ,error-state)))))))
+ 
++(defun cps--make-success-state (var next-state body)
++  "Return a state that runs BODY, the `:success' handler of `condition-case'.
++VAR is the variable for the value of the protected form, or nil."
++  (if (null var)
++      (cps--transform-1 `(progn ,@body) next-state)
++    (let ((value-symbol (cps--add-binding "condition-case-value")))
++      (cps--add-state "success"
++        `(setf ,value-symbol ,cps--value-symbol
++               ,cps--state-symbol
++               ,(cps--transform-1
++                 (cps--replace-variable-references
++                  var value-symbol
++                  `(progn ,@body))
++                 next-state))))))
++
+ (defun cps--replace-variable-references (var new-var form)
+   "Replace all non-shadowed references to VAR with NEW-VAR in FORM.
+ This routine does not modify FORM.  Instead, it returns a
+diff --git a/test/lisp/emacs-lisp/generator-tests.el b/test/lisp/emacs-lisp/generator-tests.el
+index a29396e..33e41dc 100644
+--- a/test/lisp/emacs-lisp/generator-tests.el
++++ b/test/lisp/emacs-lisp/generator-tests.el
+@@ -341,4 +341,34 @@ identical output."
+                   (list (ignore-errors (iter-yield 1) (car 'a))))
+                  '(nil))))
+ 
++(ert-deftest cps-condition-case-success ()
++  "Check the `:success' handler of `condition-case'."
++  (should (equal (generator-tests--value
++                  (condition-case x
++                      (progn (iter-yield 1) 5)
++                    (error 'bad)
++                    (:success (list 'ok x))))
++                 '(ok 5)))
++  (should (equal (generator-tests--value
++                  (condition-case nil
++                      (iter-yield 1)
++                    (:success (iter-yield 2) 'ok)
++                    (error 'bad)))
++                 'ok))
++  (should (equal (generator-tests--value
++                  (condition-case x
++                      (progn (iter-yield 1) (car 'a))
++                    (error (car x))
++                    (:success 'ok)))
++                 'wrong-type-argument))
++  ;; The other handlers don't cover the success handler.
++  (should (equal (generator-tests--value
++                  (condition-case outer
++                      (condition-case x
++                          (progn (iter-yield 1) 5)
++                        (error 'inner)
++                        (:success (car x)))
++                    (error (list 'outer (car outer)))))
++                 '(outer wrong-type-argument))))
++
+ ;;; generator-tests.el ends here

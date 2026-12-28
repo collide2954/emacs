@@ -1,0 +1,48 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Alan Mackenzie <acm@muc.de>
+Date: Mon, 21 Dec 2026 15:36:57 -0500
+Subject: [PATCH] (macroexp--posify-form-1): Fix bug#82414
+
+* lisp/emacs-lisp/macroexp.el (macroexp--posify-form-1): Don't
+modify the form by side effect.
+
+(cherry picked from commit 14420f788aa0edaa2a53776810186fbbed497680)
+
+diff --git a/lisp/emacs-lisp/macroexp.el b/lisp/emacs-lisp/macroexp.el
+index 1d40e30..5866bd3 100644
+--- a/lisp/emacs-lisp/macroexp.el
++++ b/lisp/emacs-lisp/macroexp.el
+@@ -262,18 +262,16 @@ nil if this isn't possible.
+      ((and (consp form)
+            (symbolp (car form))
+            (car form))
+-      (unless (symbol-with-pos-p (car form))
+-        (setcar form (position-symbol (car form) call-pos)))
+-      form)
++      (if (symbol-with-pos-p (car form))
++          form
++        (cons (position-symbol (car form) call-pos) (cdr form))))
+      ((consp form)
+       (or (when (setq new-form (macroexp--posify-form-1
+                                 (car form) call-pos (1- depth)))
+-            (setcar form new-form)
+-            form)
++            (cons new-form (cdr form)))
+           (when (setq new-form (macroexp--posify-form-1
+                                 (cdr form) call-pos (1- depth)))
+-            (setcdr form new-form)
+-            form)))
++            (cons (car form) new-form))))
+      ((symbolp form)
+       (if form                          ; Don't position nil!
+           (if (symbol-with-pos-p form)
+@@ -281,8 +279,7 @@ nil if this isn't possible.
+             (position-symbol form call-pos))))
+      ((and (or (vectorp form) (recordp form)))
+       (let ((len (length form))
+-            (i 0)
+-            )
++            (i 0))
+         (while (and (< i len)
+                     (not (setq new-form (macroexp--posify-form-1
+                                          (aref form i) call-pos (1- depth)))))

@@ -1,0 +1,29 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Roi Martin <jroi.martin@gmail.com>
+Date: Sun, 19 Jul 2026 09:58:15 +0200
+Subject: [PATCH] Fix `void-function' error after
+ `edebug-remove-instrumentation'
+
+After using `edebug-remove-instrumentation' to remove Edebug
+instrumentation from a command, calling that command interactively
+produces a `void-function' error.  This happens because Edebug does not
+unwrap the command's interactive form.
+
+* lisp/emacs-lisp/edebug.el (edebug-unwrap*): Unwrap the interactive
+form of an `interpreted-function'.  (Bug#81438)
+
+(cherry picked from commit 810e9d675ba484dabade1a9f30201d2848c5e2ea)
+
+diff --git a/lisp/emacs-lisp/edebug.el b/lisp/emacs-lisp/edebug.el
+index 3bb12e1..df61ef3 100644
+--- a/lisp/emacs-lisp/edebug.el
++++ b/lisp/emacs-lisp/edebug.el
+@@ -1318,7 +1318,7 @@ infinite loops when the code/environment contains a circular object.")
+      (aref sexp 0) (mapcar #'edebug-unwrap* (aref sexp 1))
+      (mapcar (lambda (x) (if (consp x) (cons (car x) (edebug-unwrap* (cdr x))) x))
+              (aref sexp 2))
+-     (documentation sexp 'raw) (interactive-form sexp)))
++     (documentation sexp 'raw) (edebug-unwrap* (interactive-form sexp))))
+    (t sexp)))
+ 
+ 

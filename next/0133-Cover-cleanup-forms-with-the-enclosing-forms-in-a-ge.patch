@@ -1,0 +1,79 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Brett Gilio <194427610+collide2954@users.noreply.github.com>
+Date: Mon, 28 Dec 2026 02:37:23 +0000
+Subject: [PATCH] Cover cleanup forms with the enclosing forms in a generator
+
+In `iter-lambda' and the like, an error in the cleanup of
+`unwind-protect' escaped the `condition-case' around it, and a `throw'
+there did not find its `catch', if the protected form yields.
+
+diff --git a/lisp/emacs-lisp/generator.el b/lisp/emacs-lisp/generator.el
+index c2df475..0b1b4b8 100644
+--- a/lisp/emacs-lisp/generator.el
++++ b/lisp/emacs-lisp/generator.el
+@@ -405,14 +405,14 @@ the CPS state machinery."
+       (unless cps--cleanup-table-symbol
+         (setf cps--cleanup-table-symbol (cps--gensym "cps-cleanup-table-")))
+       (let* ((unwind-state
+-              (cps--add-state
+-                  "unwind"
+-                ;; N.B. It's safe to just substitute unwindforms by
+-                ;; sexp-splicing: we've already replaced all variable
+-                ;; references inside it with lifted equivalents.
+-                `(progn
+-                   ,@unwindforms
+-                   (setf ,cps--state-symbol ,next-state))))
++              ;; An atomic state, so that enclosing forms such as
++              ;; `condition-case' and `catch' also cover UNWINDFORMS.
++              (cps--make-atomic-state
++               ;; N.B. It's safe to just substitute unwindforms by
++               ;; sexp-splicing: we've already replaced all variable
++               ;; references inside it with lifted equivalents.
++               `(prog1 ,cps--value-symbol ,@unwindforms)
++               next-state))
+              (old-cleanup cps--cleanup-function)
+              (cps--cleanup-function
+               (let ((cps--cleanup-function nil))
+diff --git a/test/lisp/emacs-lisp/generator-tests.el b/test/lisp/emacs-lisp/generator-tests.el
+index 27acbd1..7692edb 100644
+--- a/test/lisp/emacs-lisp/generator-tests.el
++++ b/test/lisp/emacs-lisp/generator-tests.el
+@@ -389,4 +389,38 @@ identical output."
+                     (list x y)))
+                  '(5 6))))
+ 
++(ert-deftest cps-unwind-protect-nonlocal-exit ()
++  "Check that enclosing forms cover the cleanup of `unwind-protect'."
++  (should (equal (generator-tests--value
++                  (condition-case x
++                      (unwind-protect
++                          (iter-yield 1)
++                        (car 'a))
++                    (error (car x))))
++                 'wrong-type-argument))
++  (should (equal (generator-tests--value
++                  (catch 'tag
++                    (unwind-protect
++                        (iter-yield 1)
++                      (throw 'tag 2))
++                    3))
++                 2))
++  (let ((log nil))
++    (should (equal (generator-tests--value
++                    (condition-case nil
++                        (unwind-protect
++                            (unwind-protect
++                                (iter-yield 1)
++                              (push 'inner log)
++                              (car 'a))
++                          (push 'outer log))
++                      (error 'handler)))
++                   'handler))
++    (should (equal log '(outer inner))))
++  (should (equal (generator-tests--value
++                  (unwind-protect
++                      (progn (iter-yield 1) 'value)
++                    'cleanup))
++                 'value)))
++
+ ;;; generator-tests.el ends here

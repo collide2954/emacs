@@ -1,0 +1,54 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Brett Gilio <194427610+collide2954@users.noreply.github.com>
+Date: Mon, 28 Dec 2026 02:28:14 +0000
+Subject: [PATCH] Keep the sign of zero in compiled sums
+
+The byte optimizer removed or added a 0 in `+', which turned -0.0 into
+0.0 or the reverse: (+ X 0 X) and (+ -0.0 X) gave the wrong sign for
+X = -0.0.
+
+diff --git a/lisp/emacs-lisp/byte-opt.el b/lisp/emacs-lisp/byte-opt.el
+index 7ed7134..d84856d 100644
+--- a/lisp/emacs-lisp/byte-opt.el
++++ b/lisp/emacs-lisp/byte-opt.el
+@@ -895,11 +895,18 @@ There can be multiple entries for the same NAME if it has several aliases.")
+   (cons accum args))
+ 
+ (defun byte-optimize-plus (form)
+-  (let* ((not-0 (remq 0 (byte-opt--arith-reduce #'+ 0 (cdr form))))
+-         (args (if (and (= (length not-0) 1)
+-                        (> (length form) 2))
+-                   ;; We removed numbers and only one arg remains: add a 0
+-                   ;; so that it isn't turned into (* X 1) later on.
++  (let* ((args (cdr form))
++         ;; Start with the first number, not with 0: (+ 0 -0.0) is 0.0.
++         (reduced (if (numberp (car args))
++                      (byte-opt--arith-reduce #'+ (car args) (cdr args))
++                    args))
++         (not-0 (remq 0 reduced))
++         (args (if (and not-0 (memq 0 reduced)
++                        (not (any (lambda (x) (and (numberp x) (not (eql x -0.0))))
++                                  not-0)))
++                   ;; Keep one 0, because it turns a sum of -0.0 into 0.0.
++                   ;; If only one argument is left, the 0 also stops us
++                   ;; from turning it into (* X 1) later on.
+                    (append not-0 '(0))
+                  not-0)))
+     (cond
+diff --git a/test/lisp/emacs-lisp/bytecomp-tests.el b/test/lisp/emacs-lisp/bytecomp-tests.el
+index defc012..2d5fdcd 100644
+--- a/test/lisp/emacs-lisp/bytecomp-tests.el
++++ b/test/lisp/emacs-lisp/bytecomp-tests.el
+@@ -854,6 +854,12 @@ inner loops respectively."
+             (list (string ?b) 'k (/ 3.0 2) (list 'l) nil))
+     (mapcar (lambda (x) (cond ((eq x 1.5) 1) ((eql x 1.5) 2)))
+             (list (/ 3.0 2) 1))
++
++    ;; The sign of zero in sums.
++    (mapcar (lambda (x) (list (+ x) (+ x 0) (+ 0 x) (+ -0.0 x) (+ x -0.0)
++                              (+ x x) (+ x 0 x) (+ 0 x x) (+ x x 0)
++                              (+ 0 -0.0 x) (+ x 0 0) (+ 1 x -1)))
++            (list -0.0 0.0 0 2 1.5))
+     )
+   "List of expressions for cross-testing interpreted and compiled code.")
+ 

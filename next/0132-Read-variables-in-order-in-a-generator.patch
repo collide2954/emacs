@@ -1,0 +1,70 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Brett Gilio <194427610+collide2954@users.noreply.github.com>
+Date: Mon, 28 Dec 2026 02:35:40 +0000
+Subject: [PATCH] Read variables in order in a generator
+
+In `iter-lambda' and the like, (list X (progn (iter-yield 1) (setq X 2)))
+read X after it was changed, and `setq' with more than one variable
+computed all values before it set the first variable.
+
+diff --git a/lisp/emacs-lisp/generator.el b/lisp/emacs-lisp/generator.el
+index 09a58ca..c2df475 100644
+--- a/lisp/emacs-lisp/generator.el
++++ b/lisp/emacs-lisp/generator.el
+@@ -478,6 +478,13 @@ the CPS state machinery."
+      name                               ; Shut up byte compiler
+      (error "Special form %S incorrect or not supported" form))
+ 
++    ;; Process `setq' with more than one variable: each value can depend
++    ;; on the variables that are set before.
++
++    (`(,(and name (or 'setq 'setq-default)) ,var ,value . ,(and rest (guard rest)))
++     (cps--transform-1 `(progn (,name ,var ,value) (,name ,@rest))
++                       next-state))
++
+     ;; Process regular function applications with nontrivial
+     ;; parameters, converting them to applications of trivial
+     ;; let-bound parameters.
+@@ -486,8 +493,13 @@ the CPS state machinery."
+           (guard (not (cl-loop for argument in arguments
+                          always (atom argument)))))
+      (let ((argument-symbols
+-            (cl-loop for argument in arguments
+-               collect (if (atom argument)
++            (cl-loop for (argument . rest) on arguments
++               collect (if (and (atom argument)
++                                ;; A nontrivial parameter can change
++                                ;; the variables that precede it.
++                                (or (macroexp-const-p argument)
++                                    (memq function '(setq setq-default))
++                                    (cl-every #'atom rest)))
+                            argument
+                          (cps--gensym "cps-argument-")))))
+ 
+diff --git a/test/lisp/emacs-lisp/generator-tests.el b/test/lisp/emacs-lisp/generator-tests.el
+index 33e41dc..27acbd1 100644
+--- a/test/lisp/emacs-lisp/generator-tests.el
++++ b/test/lisp/emacs-lisp/generator-tests.el
+@@ -371,4 +371,22 @@ identical output."
+                     (error (list 'outer (car outer)))))
+                  '(outer wrong-type-argument))))
+ 
++(ert-deftest cps-order-of-variables ()
++  "Check that a variable is read before the arguments after it."
++  (should (equal (generator-tests--value
++                  (let ((x 1))
++                    (list x (progn (iter-yield 1) (setq x 2)) x)))
++                 '(1 2 2)))
++  (should (equal (generator-tests--value
++                  (let ((x 1))
++                    (setq x (+ x (progn (iter-yield 1) (setq x 10))))
++                    x))
++                 11))
++  (should (equal (generator-tests--value
++                  (let ((x 1) (y 2))
++                    (setq x 5
++                          y (progn (iter-yield 1) (1+ x)))
++                    (list x y)))
++                 '(5 6))))
++
+ ;;; generator-tests.el ends here

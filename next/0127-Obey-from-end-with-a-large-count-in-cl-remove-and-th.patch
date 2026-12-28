@@ -1,0 +1,78 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Brett Gilio <194427610+collide2954@users.noreply.github.com>
+Date: Mon, 28 Dec 2026 02:28:14 +0000
+Subject: [PATCH] Obey :from-end with a large :count in cl-remove and the like
+
+(cl-remove 2 '(2 1 2) :count 1 :from-end t) removed the first 2 and not
+the last one.  `cl-delete' and `cl-nsubstitute' had the same fault with
+lists, for each :count of at least half the length.
+
+diff --git a/lisp/emacs-lisp/cl-seq.el b/lisp/emacs-lisp/cl-seq.el
+index df6d912..8c24481 100644
+--- a/lisp/emacs-lisp/cl-seq.el
++++ b/lisp/emacs-lisp/cl-seq.el
+@@ -238,7 +238,7 @@ to avoid corrupting the original SEQ.
+     (let ((len (length seq)))
+       (if (<= (or cl-count (setq cl-count len)) 0)
+           seq
+-        (if (or (nlistp seq) (and cl-from-end (< cl-count (/ len 2))))
++        (if (or (nlistp seq) (and cl-from-end (< cl-count len)))
+             (let ((i (cl--position item seq cl-start cl-end
+                                    cl-from-end)))
+               (if i
+@@ -306,7 +306,7 @@ This is a destructive function; it reuses the storage of SEQ whenever possible.
+       (if (<= (or cl-count (setq cl-count len)) 0)
+           seq
+         (if (listp seq)
+-            (if (and cl-from-end (< cl-count (/ len 2)))
++            (if (and cl-from-end (< cl-count len))
+                 (let (i)
+                   (while (and (>= (setq cl-count (1- cl-count)) 0)
+                               (setq i (cl--position item seq cl-start
+@@ -473,7 +473,7 @@ This is a destructive function; it reuses the storage of SEQ whenever possible.
+            (seq (if (stringp seq) (string-to-vector seq) seq))
+            (len (length seq)))
+       (or (eq old new) (<= (or cl-count (setq cl-count len)) 0)
+-          (if (and (listp seq) (or (not cl-from-end) (> cl-count (/ len 2))))
++          (if (and (listp seq) (or (not cl-from-end) (>= cl-count len)))
+               (let ((p (nthcdr cl-start seq)))
+                 (setq cl-end (- (or cl-end len) cl-start))
+                 (while (and p (> cl-end 0) (> cl-count 0))
+diff --git a/test/lisp/emacs-lisp/cl-seq-tests.el b/test/lisp/emacs-lisp/cl-seq-tests.el
+index ae2acb4..702fa4f 100644
+--- a/test/lisp/emacs-lisp/cl-seq-tests.el
++++ b/test/lisp/emacs-lisp/cl-seq-tests.el
+@@ -456,6 +456,33 @@ Additionally register an `ert-info' to help identify test failures."
+                                  '(1 2 3 4 5 6))))
+     (should (equal result 2))))
+ 
++(ert-deftest cl-seq-count-from-end-test ()
++  "Check that :from-end counts from the end for each :count."
++  (dolist (type '(list vector string))
++    (let* ((orig '(?a ?b ?a ?c ?a))
++           (seq (lambda () (cl-coerce (copy-sequence orig) type)))
++           (positions '(4 2 0)))
++      (dotimes (count 7)
++        (let* ((matches (take count positions))
++               (rest (cl-loop for x in orig for i from 0
++                              unless (memq i matches) collect x))
++               (subst (cl-loop for x in orig for i from 0
++                               collect (if (memq i matches) ?x x)))
++               (keys (list :count count :from-end t)))
++          (ert-info ((format "%s, count %d" type count))
++            (should (equal (append (apply #'cl-remove ?a (funcall seq) keys) nil)
++                           rest))
++            (should (equal (append (apply #'cl-delete ?a (funcall seq) keys) nil)
++                           rest))
++            (should (equal (append (apply #'cl-substitute ?x ?a (funcall seq)
++                                          keys)
++                                   nil)
++                           subst))
++            (should (equal (append (apply #'cl-nsubstitute ?x ?a (funcall seq)
++                                          keys)
++                                   nil)
++                           subst))))))))
++
+ (ert-deftest cl-lib-test-mismatch ()
+   (should (eql (cl-mismatch "" "") nil))
+   (should (eql (cl-mismatch "" "a") 0))

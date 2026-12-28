@@ -1,0 +1,24 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Stefan Monnier <monnier@iro.umontreal.ca>
+Date: Mon, 19 Oct 2026 13:22:06 -0400
+Subject: [PATCH] lisp/subr.el (merge-ordered-lists): Don't mutate 'lists'
+ (bug#82073)
+
+(cherry picked from commit 68ac5efd6fb45b7de741092404d793001a022394)
+
+diff --git a/lisp/subr.el b/lisp/subr.el
+index f3b35b8..d20a4a6 100644
+--- a/lisp/subr.el
++++ b/lisp/subr.el
+@@ -3054,7 +3054,10 @@ By default we choose the head of the first list."
+ 	    (unless (assoc next lists #'eql)
+ 	      (error "Invalid candidate returned by error-function: %S" next))
+ 	    ;; Break the cycle, while keeping other dependencies.
+-            (dolist (list lists) (setcdr list (remq next (cdr list))))))
++            (setq lists
++	          (mapcar (lambda (list)
++	                    (cons (car list) (remq next (cdr list))))
++	                  lists))))
+ 	;; The graph is consistent so far, add NEXT to result and
+ 	;; merge input lists, dropping NEXT from their heads where
+ 	;; applicable.

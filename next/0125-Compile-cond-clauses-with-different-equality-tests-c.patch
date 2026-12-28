@@ -1,0 +1,119 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Brett Gilio <194427610+collide2954@users.noreply.github.com>
+Date: Mon, 28 Dec 2026 02:28:14 +0000
+Subject: [PATCH] Compile cond clauses with different equality tests correctly
+
+The byte compiler turned (cond ((eq X "a") 1) ((equal X "a") 2)) into one
+switch that compares with `equal', so that the first clause was chosen for
+each string "a".
+
+diff --git a/lisp/emacs-lisp/bytecomp.el b/lisp/emacs-lisp/bytecomp.el
+index 626f85f..6888076 100644
+--- a/lisp/emacs-lisp/bytecomp.el
++++ b/lisp/emacs-lisp/bytecomp.el
+@@ -4562,6 +4562,14 @@ that suppresses all warnings during execution of BODY."
+         ((or (eq test-1 'eql)   (eq test-2 'eql))   'eql)
+         (t                                          'eq)))
+ 
++(defun byte-compile--test-independent-p (test values)
++  "Whether TEST, `eql' and `equal' agree for each constant in VALUES.
++TEST is `eq', `eql' or `equal'."
++  (let ((pred (pcase test
++                ('eq (lambda (x) (or (symbolp x) (fixnump x))))
++                (_ (lambda (x) (or (symbolp x) (numberp x)))))))
++    (all pred values)))
++
+ (defun byte-compile--cond-switch-prefix (clauses)
+   "Find a switch corresponding to a prefix of CLAUSES, or nil if none.
+ Return (TAIL VAR TEST CASES), where:
+@@ -4571,20 +4579,34 @@ Return (TAIL VAR TEST CASES), where:
+   TEST is the equality test (`eq', `eql' or `equal'),
+   CASES is a list of (VALUES . BODY) where VALUES is a list of values
+     corresponding to BODY (always non-empty)."
+-  (let ((cases nil)                 ; Reversed list of (VALUES BODY).
+-        (keys nil)                  ; Switch keys seen so far.
+-        (switch-var nil)
+-        (switch-test 'eq))
++  (let* ((cases nil)                ; Reversed list of (VALUES BODY).
++         (keys nil)                 ; Switch keys seen so far.
++         (switch-var nil)
++         (switch-test 'eq)
++         ;; Non-nil if a key needs SWITCH-TEST itself, so that a clause
++         ;; with a more general test cannot join the switch.
++         (test-fixed nil)
++         (join-test
++          (lambda (test values)
++            ;; Return the test for a switch that also has VALUES,
++            ;; compared by TEST, or nil if no single test would do.
++            (let ((common (byte-compile--common-test switch-test test))
++                  (independent (byte-compile--test-independent-p test values)))
++              (and (or (eq common switch-test) (not test-fixed))
++                   (or (eq common test) independent)
++                   (progn (unless independent (setq test-fixed t))
++                          common))))))
+     (while (pcase (car clauses)
+              (`((,(and fn (or 'eq 'eql 'equal)) ,expr1 ,expr2) . ,body)
+               (let* ((vars (byte-compile--cond-vars expr1 expr2))
+                      (var (car vars))
+-                     (value (cdr vars)))
+-                (and var (or (eq var switch-var) (not switch-var))
++                     (value (cdr vars))
++                     (test (and var (or (eq var switch-var) (not switch-var))
++                                (funcall join-test fn (list value)))))
++                (and test
+                      (progn
+                        (setq switch-var var)
+-                       (setq switch-test
+-                             (byte-compile--common-test switch-test fn))
++                       (setq switch-test test)
+                        (unless (member value keys)
+                          (push value keys)
+                          (push (cons (list value) (or body '(t))) cases))
+@@ -4607,16 +4629,17 @@ Return (TAIL VAR TEST CASES), where:
+                    ;; Require a non-empty body, since the member
+                    ;; function value depends on the switch argument.
+                    body
+-                   (let ((value (eval expr lexical-binding)))
+-                     (and (proper-list-p value)
++                   (let* ((value (eval expr lexical-binding))
++                          (test (and (proper-list-p value)
++                                     (funcall join-test
++                                              (cdr (assq fn '((memq   . eq)
++                                                              (memql  . eql)
++                                                              (member . equal))))
++                                              value))))
++                     (and test
+                           (progn
+                             (setq switch-var var)
+-                            (setq switch-test
+-                                  (byte-compile--common-test
+-                                   switch-test
+-                                   (cdr (assq fn '((memq   . eq)
+-                                                   (memql  . eql)
+-                                                   (member . equal))))))
++                            (setq switch-test test)
+                             (let ((vals nil))
+                               (dolist (elem value)
+                                 (unless (funcall fn elem keys)
+diff --git a/test/lisp/emacs-lisp/bytecomp-tests.el b/test/lisp/emacs-lisp/bytecomp-tests.el
+index 3f8938d..defc012 100644
+--- a/test/lisp/emacs-lisp/bytecomp-tests.el
++++ b/test/lisp/emacs-lisp/bytecomp-tests.el
+@@ -843,6 +843,17 @@ inner loops respectively."
+           (y (bytecomp-test-identity 4)))
+       (min x)
+       y)
++
++    ;; `cond' clauses that need different equality tests.
++    (mapcar (lambda (x) (cond ((eq x "a") 1) ((equal x "a") 2)))
++            (list (string ?a) "b"))
++    (mapcar (lambda (x) (cond ((memql x '("a" k)) 1) ((member x '("a" "b")) 2)))
++            (list (string ?a) (string ?b) 'k "c"))
++    (mapcar (lambda (x) (cond ((equal x "b") 1) ((eq x 'k) 2) ((eql x 1.5) 3)
++                              ((memq x '((l))) 4) ((equal x '(l)) 5)))
++            (list (string ?b) 'k (/ 3.0 2) (list 'l) nil))
++    (mapcar (lambda (x) (cond ((eq x 1.5) 1) ((eql x 1.5) 2)))
++            (list (/ 3.0 2) 1))
+     )
+   "List of expressions for cross-testing interpreted and compiled code.")
+ 

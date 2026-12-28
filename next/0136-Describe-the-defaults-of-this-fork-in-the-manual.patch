@@ -1,0 +1,171 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Brett Gilio <194427610+collide2954@users.noreply.github.com>
+Date: Mon, 28 Dec 2026 02:48:00 +0000
+Subject: [PATCH] Describe the defaults of this fork in the manual
+
+The manual still described the defaults of GNU Emacs for questions, the
+height of the minibuffer, help windows, page scrolling, and the font and
+colors on GNOME.  It also did not mention the mode for Markdown.
+
+diff --git a/doc/emacs/display.texi b/doc/emacs/display.texi
+index a0e59d6..b702129 100644
+--- a/doc/emacs/display.texi
++++ b/doc/emacs/display.texi
+@@ -97,6 +97,11 @@ off the top, it ends up on the window's new topmost line.  The
+ way.  The @key{PageUp} (or @key{prior}) key is equivalent to
+ @kbd{M-v}.
+ 
++@vindex pixel-scroll-precision-interpolate-page
++  On a graphical frame, these commands move the text smoothly by one
++page.  To jump to the next page at once, set
++@code{pixel-scroll-precision-interpolate-page} to @code{nil}.
++
+ @vindex next-screen-context-lines
+   The number of lines of overlap left by these scroll commands is
+ controlled by the variable @code{next-screen-context-lines}, whose
+@@ -562,6 +567,13 @@ frames as if they have a dark background, whereas a value of
+ @code{light} makes it treat all frames as if they have a light
+ background.
+ 
++@cindex GNOME, light or dark style
++@cindex @code{gnome} theme
++  If Emacs was built with PGTK, graphical frames follow the light or
++dark style of GNOME, also when you change it.  The colors come from the
++theme @code{gnome}, and any theme that you load takes precedence over
++it (@pxref{Custom Themes}).
++
+ @cindex background color
+ @cindex @code{default face}
+   You can customize a face to alter its attributes, and save those
+diff --git a/doc/emacs/frames.texi b/doc/emacs/frames.texi
+index d13b324..bf2e623 100644
+--- a/doc/emacs/frames.texi
++++ b/doc/emacs/frames.texi
+@@ -671,7 +671,8 @@ font names in X resource files.
+ If you are running Emacs on the GNOME desktop or Haiku, you can tell
+ Emacs to adjust the frame's default font along with changes to the
+ default system font by setting the variable
+-@code{font-use-system-font} to @code{t} (the default is @code{nil}).
++@code{font-use-system-font} to @code{t}.  This is the default if Emacs
++was built with PGTK, and @code{nil} is the default in other builds.
+ For this to work, Emacs must have been compiled with support for
+ Gsettings (or the older Gconf).  (To be specific, the Gsettings
+ configuration names used are @samp{org.gnome.desktop.interface
+diff --git a/doc/emacs/mini.texi b/doc/emacs/mini.texi
+index 7936712..1f32419 100644
+--- a/doc/emacs/mini.texi
++++ b/doc/emacs/mini.texi
+@@ -217,12 +217,14 @@ argument.  There are some restrictions on the minibuffer window,
+ however: for instance, you cannot split it.  @xref{Windows}.
+ 
+ @vindex resize-mini-windows
+-  Normally, the minibuffer window occupies a single screen line.
+-However, if you add two or more lines' worth of text into the
+-minibuffer, it expands automatically to accommodate the text.  The
+-variable @code{resize-mini-windows} controls the resizing of the
+-minibuffer.  The default value is @code{grow-only}, which means the
+-behavior we have just described.  If the value is @code{t}, the
++  Normally, the minibuffer window occupies a single screen line, also
++if you add more text into the minibuffer, because the default value of
++@code{max-mini-window-height} (see below) is 1.  With a larger value,
++the minibuffer expands automatically to accommodate two or more lines'
++worth of text.  The variable @code{resize-mini-windows} controls the
++resizing of the minibuffer.  The default value is @code{grow-only},
++which means the behavior we have just described.  If the value is
++@code{t}, the
+ minibuffer window will also shrink automatically if you remove some
+ lines of text from the minibuffer, down to a minimum of one screen
+ line.  If the value is @code{nil}, the minibuffer window never changes
+@@ -234,7 +236,12 @@ on it (@pxref{Windows}).
+ height for resizing the minibuffer window.  A floating-point number
+ specifies a fraction of the frame's height; an integer specifies the
+ maximum number of lines; @code{nil} means do not resize the minibuffer
+-window automatically.  The default value is 0.25.
++window automatically.  The default value is 1.
++
++@vindex one-line-echo-prompt-height
++  If a prompt does not fit in one line, the minibuffer window grows up
++to the height @code{one-line-echo-prompt-height}, so that you can read
++the whole question.  The default value is 0.25.
+ 
+   The @kbd{C-M-v} command in the minibuffer scrolls the help text from
+ commands that display help text of any sort in another window.  You
+@@ -1105,6 +1112,14 @@ Buffer foo.el modified; kill anyway? (yes or no)
+ To answer, you must type @samp{yes} or @samp{no} into the minibuffer,
+ followed by @key{RET}.
+ 
++@vindex use-short-answers
++@vindex yes-or-no-careful-regexp
++  By default, Emacs asks for the longer answer only if the question is
++about deleting something or losing changes, which means that it matches
++the regular expression @code{yes-or-no-careful-regexp}.  Any other query
++of the second type becomes one of the first type.  To type the longer
++answer each time, set @code{use-short-answers} to @code{nil}.
++
+ With both types of yes-or-no query the minibuffer behaves as described
+ in the previous sections; you can recenter the selected window with
+ @kbd{C-l}, scroll that window (@kbd{C-v} or @kbd{PageDown} scrolls
+diff --git a/doc/emacs/misc.texi b/doc/emacs/misc.texi
+index 9067a20..0e479a8 100644
+--- a/doc/emacs/misc.texi
++++ b/doc/emacs/misc.texi
+@@ -791,9 +791,9 @@ See the Eshell Info manual, which is distributed with Emacs.
+ minibuffer and executes it as a shell command, in a subshell made just
+ for that command.  Standard input for the command comes from the null
+ device.  If the shell command produces any output, the output appears
+-either in the echo area (if it is short), or in the @samp{"*Shell
++either in the echo area (if it fits in one line), or in the @samp{"*Shell
+ Command Output*"} (@code{shell-command-buffer-name}) buffer (if the
+-output is long).  The variables @code{resize-mini-windows} and
++output is longer).  The variables @code{resize-mini-windows} and
+ @code{max-mini-window-height} (@pxref{Minibuffer Edit}) control when
+ Emacs should consider the output to be too long for the echo area.
+ Note that customizing @code{shell-command-dont-erase-buffer},
+diff --git a/doc/emacs/modes.texi b/doc/emacs/modes.texi
+index ec0eea9..ae968be 100644
+--- a/doc/emacs/modes.texi
++++ b/doc/emacs/modes.texi
+@@ -528,6 +528,11 @@ language.  To keep the usual mode for one language, add an entry with a
+ @code{nil} @sc{cdr}, such as @code{(python-mode . nil)}, to
+ @code{major-mode-remap-alist}.
+ 
++@findex markdown-ts-mode
++  Files whose names end in @file{.md} open in @code{markdown-ts-mode} if
++the grammar libraries for Markdown are installed, and in Text mode if
++not.  This mode is experimental.
++
+ Enabling a tree-sitter based mode means that visiting files in the
+ corresponding programming language will automatically turn on that mode,
+ instead of any non-tree-sitter based modes for the same language.  For
+diff --git a/doc/emacs/screen.texi b/doc/emacs/screen.texi
+index 05c259f..42034a2 100644
+--- a/doc/emacs/screen.texi
++++ b/doc/emacs/screen.texi
+@@ -131,6 +131,11 @@ Commands that take a long time often display messages ending in
+ progress has been made, as a percentage), and add @samp{done} when
+ they are finished.
+ 
++@cindex @file{*Long Message*} buffer
++  The echo area stays one line high.  If a message does not fit, the
++echo area shows its first line, and a window at the bottom of the frame
++shows all of it until you type the next command.
++
+ @cindex @file{*Messages*} buffer
+ @cindex saved echo area messages
+ @cindex messages saved from echo area
+diff --git a/doc/emacs/windows.texi b/doc/emacs/windows.texi
+index 8500e3b..d2706d2 100644
+--- a/doc/emacs/windows.texi
++++ b/doc/emacs/windows.texi
+@@ -482,7 +482,10 @@ selected window write:
+ @end group
+ @end example
+ 
+-By default, @code{display-buffer-alist} is @code{nil}.
++By default, @code{display-buffer-alist} has one entry.  It shows help,
++warnings, the output of shell commands and compilations, and lists of
++matches in one window at the bottom of the frame.  To get the usual
++choice of a window for these buffers too, set the option to @code{nil}.
+ 
+ @item
+ Otherwise, if the buffer is already displayed in an existing window,
