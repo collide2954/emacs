@@ -1,0 +1,32 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Brett Gilio <194427610+collide2954@users.noreply.github.com>
+Date: Mon, 28 Dec 2026 16:52:16 +0000
+Subject: [PATCH 198/201] Do not read the GTK theme again for each frame
+
+GTK reads its complete theme when the property for dark mode is set, even
+to the value that it already has.  Emacs did that for each new frame.
+
+* src/gtkutil.c (xg_set_gtk_theme_dark_mode): Set the property only if
+its value changes.
+
+diff --git a/src/gtkutil.c b/src/gtkutil.c
+index 3065550..80ce88d 100644
+--- a/src/gtkutil.c
++++ b/src/gtkutil.c
+@@ -1463,8 +1463,14 @@ xg_set_widget_bg (struct frame *f, GtkWidget *w, unsigned long pixel)
+ void
+ xg_set_gtk_theme_dark_mode (bool dark_mode_p, GtkSettings *settings)
+ {
+-  g_object_set (settings, "gtk-application-prefer-dark-theme",
+-                dark_mode_p ? TRUE : FALSE, NULL);
++  gboolean dark;
++
++  /* GTK reads the complete theme again each time this property is set,
++     even if its value stays the same.  */
++  g_object_get (settings, "gtk-application-prefer-dark-theme", &dark, NULL);
++  if (!dark != !dark_mode_p)
++    g_object_set (settings, "gtk-application-prefer-dark-theme",
++		  dark_mode_p ? TRUE : FALSE, NULL);
+ }
+ 
+ /* Update all frames' dark mode based on system setting.  */

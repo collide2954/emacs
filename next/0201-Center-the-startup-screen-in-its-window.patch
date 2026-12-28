@@ -1,0 +1,195 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Brett Gilio <194427610+collide2954@users.noreply.github.com>
+Date: Mon, 28 Dec 2026 17:30:21 +0000
+Subject: [PATCH 201/201] Center the startup screen in its window
+
+* lisp/startup.el (startup--from-center, startup--center): New functions.
+(startup--insert-text): Center the rows as one block.
+(fancy-startup-screen, normal-splash-screen): Center the text.
+* doc/emacs/entering.texi (Entering Emacs): Mention it.
+* test/misc/test-personal-defaults.el
+(personal-defaults-start-screen-centered): New test.
+
+diff --git a/doc/emacs/entering.texi b/doc/emacs/entering.texi
+index 6aaf9d8..b25ff73 100644
+--- a/doc/emacs/entering.texi
++++ b/doc/emacs/entering.texi
+@@ -28,10 +28,11 @@ MS-Windows, see @ref{Windows Startup}.)
+   When Emacs starts up, the initial frame displays a special buffer
+ named @samp{*GNU Emacs*}.  This @dfn{startup screen} says how many
+ patches this Emacs has, and it has @dfn{links} to common tasks, each
+-with its key.  For instance, activating the @samp{Open file} link does
+-the same thing as the command @kbd{C-x C-f} (@code{find-file}).  To
+-activate a link, either move point onto it and type @kbd{@key{RET}}, or
+-click on its row with @kbd{mouse-1} (the left mouse button).
++with its key.  It stays in the middle of the window if you resize that.
++For instance, activating the @samp{Open file} link does the same thing
++as the command @kbd{C-x C-f} (@code{find-file}).  To activate a link,
++either move point onto it and type @kbd{@key{RET}}, or click on its row
++with @kbd{mouse-1} (the left mouse button).
+ 
+ @findex about-emacs
+ @kindex C-h C-a
+diff --git a/lisp/startup.el b/lisp/startup.el
+index 9dd4c7b..407cd44 100644
+--- a/lisp/startup.el
++++ b/lisp/startup.el
+@@ -2072,22 +2072,79 @@ Each element is a list (LABEL COMMAND), or nil for an empty line.")
+                       'face 'bold))
+   (startup--insert-patches)
+   (insert "\nSome of them were necessary.\n\n")
+-  (dolist (entry startup-screen-commands)
+-    (pcase entry
+-      (`(,label ,command)
+-       ;; The whole row is a link, also the space and the key.
+-       (insert-text-button
+-        (concat (propertize label 'face 'link)
+-                (propertize " " 'face 'default
+-                            'display '(space :align-to 28))
+-                (propertize (let ((key (where-is-internal command nil t)))
+-                              (if key (key-description key)
+-                                (format "M-x %s" command)))
+-                            'face 'shadow))
+-        'action (lambda (_button) (call-interactively command))
+-        'help-echo (format "mouse-2, RET: Run %s" command)
+-        'follow-link t)))
+-    (insert "\n")))
++  (let* ((column 28)
++         (keys (mapcar (pcase-lambda (`(,_ ,command))
++                         (let ((key (and command
++                                         (where-is-internal command nil t))))
++                           (if key (key-description key)
++                             (format "M-x %s" command))))
++                       startup-screen-commands))
++         ;; Center the rows as one block, so that their columns are straight.
++         (half (/ (+ column (apply #'max (mapcar #'length keys))) 2.0)))
++    (dolist (entry startup-screen-commands)
++      (pcase entry
++        (`(,label ,command)
++         ;; The whole row is a link, also the space and the key.
++         (insert-text-button
++          (concat (propertize label 'face 'link)
++                  (propertize " " 'face 'default
++                              'display (startup--from-center (- half column)))
++                  (propertize (car keys) 'face 'shadow))
++          'action (lambda (_button) (call-interactively command))
++          'help-echo (format "mouse-2, RET: Run %s" command)
++          'line-prefix (startup--from-center half)
++          'follow-link t)))
++      (setq keys (cdr keys))
++      (insert "\n"))))
++
++(defun startup--from-center (size)
++  "Return space that ends SIZE to the left of the middle of the window.
++SIZE is a number of characters, or an image, which stands for half its
++width.  Redisplay finds the middle, so this is also correct after the
++size of the window or the font changes."
++  `(space :align-to (- center ,(if (numberp size) `(,size . width)
++                                 `(0.5 . ,size)))))
++
++(defun startup--center (&optional concise)
++  "Center the text of the current buffer in its window.
++If CONCISE is non-nil, center each line but leave no space above them."
++  (let ((lines (count-lines (point-min) (point-max)))
++        (image nil))
++    (goto-char (point-min))
++    (while (not (eobp))
++      (unless (or (eolp) (get-text-property (point) 'line-prefix))
++        (let ((display (get-text-property (point) 'display)))
++          (when (imagep display) (setq image display))
++          (put-text-property (point) (pos-eol) 'line-prefix
++                             (startup--from-center
++                              (if (imagep display) display
++                                (/ (- (pos-eol) (point)) 2.0))))))
++      (forward-line))
++    (cond
++     (concise)
++     ((display-graphic-p)
++      (goto-char (point-min))
++      (insert (propertize
++               "\n" 'line-prefix
++               `(space :width (1)
++                       :height (- (0.5 . text)
++                                  ,@(if image
++                                        `((0.5 . ,image)
++                                          (,(cdr (image-property
++                                                  image :margin)))))
++                                  (,(/ (if image (1- lines) lines) 2.0)
++                                   . height))))))
++     (t
++      ;; The height of a line cannot change on a terminal.
++      (let* ((margin (make-overlay (point-min) (point-min)))
++             (center (lambda (window)
++                       (overlay-put
++                        margin 'before-string
++                        (make-string
++                         (max 0 (/ (- (window-body-height window) lines) 2))
++                         ?\n)))))
++        (funcall center (selected-window))
++        (add-hook 'window-size-change-functions center nil t))))))
+ 
+ (defun startup--goto-first-command ()
+   "Move to the first command of the startup screen."
+@@ -2172,7 +2229,8 @@ splash screen in another window."
+ 	(unless concise
+ 	  (fancy-splash-head))
+ 	(startup--insert-text)
+-	(fancy-startup-tail concise))
++	(fancy-startup-tail concise)
++	(startup--center concise))
+       (use-local-map splash-screen-keymap)
+       (setq tab-width 22
+ 	    buffer-read-only t)
+@@ -2302,6 +2360,7 @@ splash screen in another window."
+ 	   (insert "\n\nIf an Emacs session crashed recently, "
+ 		   "type M-x recover-session RET\nto recover"
+ 		   " the files you were editing.\n"))
++      (when startup (startup--center concise))
+       (use-local-map splash-screen-keymap)
+ 
+       ;; Display the input that we set up in the buffer.
+diff --git a/test/misc/test-personal-defaults.el b/test/misc/test-personal-defaults.el
+index c312ab1..f57018e 100644
+--- a/test/misc/test-personal-defaults.el
++++ b/test/misc/test-personal-defaults.el
+@@ -525,6 +525,40 @@ The new Emacs runs in a terminal of its own."
+                     (featurep 'cl-lib) (featurep 'ring) (featurep 'subr-x)))))
+     (should (equal (buffer-string) "(t t t t nil nil nil)"))))
+ 
++(ert-deftest personal-defaults-start-screen-centered ()
++  "The start screen is in the middle of its window."
++  (save-window-excursion
++    (with-temp-buffer
++      (switch-to-buffer (current-buffer))
++      (startup--insert-text)
++      (let ((lines (count-lines (point-min) (point-max)))
++            (rows nil))
++        (startup--center)
++        (goto-char (point-min))
++        (while (not (eobp))
++          (unless (eolp)
++            (pcase-let ((`(space :align-to (- center (,half . width)))
++                         (get-text-property (point) 'line-prefix)))
++              ;; The rows with a key are one block, and other lines are
++              ;; centered one by one.
++              (if (button-at (point))
++                  (push half rows)
++                (should (= half (/ (- (pos-eol) (point)) 2.0))))))
++          (forward-line))
++        (should (length> rows 1))
++        (should (length= (delete-dups rows) 1))
++        ;; A terminal gets empty lines above the text.
++        (let ((margin (car (overlays-in (point-min) (point-min)))))
++          (dolist (height '(8 24 41))
++            (cl-letf (((symbol-function 'window-body-height)
++                       (lambda (&rest _) height)))
++              (run-hook-with-args 'window-size-change-functions
++                                  (selected-window)))
++            (let* ((above (length (overlay-get margin 'before-string)))
++                   (below (- height lines above)))
++              (should (if (< height lines) (= above 0)
++                        (<= 0 (- below above) 1))))))))))
++
+ (provide 'test-personal-defaults)
+ 
+ ;;; test-personal-defaults.el ends here

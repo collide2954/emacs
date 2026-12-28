@@ -1,0 +1,56 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Brett Gilio <194427610+collide2954@users.noreply.github.com>
+Date: Mon, 28 Dec 2026 16:52:16 +0000
+Subject: [PATCH 199/201] Fit the list of keys exactly on a graphical frame
+
+Which Key mode is on by default, so its library is loaded before the
+first graphical frame exists, and took that frame for a terminal.
+
+* lisp/which-key.el (which-key-allow-imprecise-window-fit): Look at the
+window system that Emacs starts with.
+* test/misc/test-personal-defaults.el (personal-defaults-key-list-fit):
+New test.
+
+diff --git a/lisp/which-key.el b/lisp/which-key.el
+index 7d5b169..a1df8ed 100644
+--- a/lisp/which-key.el
++++ b/lisp/which-key.el
+@@ -352,7 +352,9 @@ a percentage out of the frame's height."
+   :type 'natnum
+   :package-version '(which-key . "1.0") :version "30.1")
+ 
+-(defcustom which-key-allow-imprecise-window-fit (not (display-graphic-p))
++(defcustom which-key-allow-imprecise-window-fit
++  ;; During startup, the first graphical frame does not exist yet.
++  (not (or initial-window-system (display-graphic-p)))
+   "Allow which-key to use a simpler method for resizing the popup.
+ If you are noticing lag when the which-key popup displays turning
+ this on may help.
+diff --git a/test/misc/test-personal-defaults.el b/test/misc/test-personal-defaults.el
+index a9cd17e..b0e276d 100644
+--- a/test/misc/test-personal-defaults.el
++++ b/test/misc/test-personal-defaults.el
+@@ -20,6 +20,7 @@
+ (require 'ert)
+ (require 'ert-x)
+ (require 'pixel-scroll)
++(require 'which-key)
+ (require 'cl-lib)
+ 
+ (ert-deftest personal-defaults-control-z ()
+@@ -503,6 +504,15 @@ The new Emacs runs in a terminal of its own."
+         (let ((gray (string-to-number (match-string 1 (car colors)) 16)))
+           (should (if (eq style 'light) (> gray #xdf) (< gray #x41))))))))
+ 
++(ert-deftest personal-defaults-key-list-fit ()
++  "The list of keys fits its text exactly, except on a terminal."
++  (dolist (window-system '(pgtk nil))
++    (let ((initial-window-system window-system))
++      (should (eq (eval (car (get 'which-key-allow-imprecise-window-fit
++                                  'standard-value))
++                        t)
++                  (null window-system))))))
++
+ (provide 'test-personal-defaults)
+ 
+ ;;; test-personal-defaults.el ends here

@@ -1,0 +1,123 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Brett Gilio <194427610+collide2954@users.noreply.github.com>
+Date: Mon, 28 Dec 2026 16:52:16 +0000
+Subject: [PATCH 197/201] Keep the default fontset in the dump
+
+Each start of Emacs with a window built the same table of fonts again.
+
+* lisp/international/fontset.el (fontset--default-created): New variable.
+(create-default-fontset): Do nothing if the fontset exists.
+* lisp/loadup.el: Create the default fontset before Emacs is dumped, in
+a build with GTK and without X.
+* test/lisp/international/fontset-tests.el: New file.
+
+diff --git a/lisp/international/fontset.el b/lisp/international/fontset.el
+index 27e8996..6db482b 100644
+--- a/lisp/international/fontset.el
++++ b/lisp/international/fontset.el
+@@ -1122,15 +1122,22 @@
+   ;; by the above font-spec.
+   (set-fontset-font "fontset-default" '(#xE000 . #xF8FF) nil nil 'append))
+ 
++(defvar fontset--default-created nil
++  "Non-nil means that `create-default-fontset' created the fontset.")
++
+ (defun create-default-fontset ()
+-  "Create the default fontset.
+-Internal use only.  Should be called at startup time."
+-  (condition-case err
+-      (setup-default-fontset)
+-    (error (display-warning
+-	    'initialization
+-	    (format "Creation of the default fontsets failed: %s" err)
+-	    :error))))
++  "Create the default fontset, unless that has already been done.
++Internal use only.  In a build with GTK and without X, this runs before
++Emacs is dumped, and then again when Emacs starts, without any effect."
++  (unless fontset--default-created
++    (condition-case err
++        (progn
++          (setup-default-fontset)
++          (setq fontset--default-created t))
++      (error (display-warning
++	      'initialization
++	      (format "Creation of the default fontsets failed: %s" err)
++	      :error)))))
+ 
+ ;; These are the registered registries/encodings from
+ ;; ftp://ftp.x.org/pub/DOCS/registry 2001/06/01
+diff --git a/lisp/loadup.el b/lisp/loadup.el
+index dae7d76..628280b 100644
+--- a/lisp/loadup.el
++++ b/lisp/loadup.el
+@@ -505,6 +505,13 @@ lost after dumping")))
+ 
+ (setq inhibit-load-charset-map nil)
+ (clear-charset-maps)
++
++;; Keep the default fontset in the dump, because each start would
++;; otherwise build it again.  This needs the charset maps, so it must
++;; come after `inhibit-load-charset-map' is nil again.
++(if (and (featurep 'pgtk) (equal dump-mode "pdump"))
++    (create-default-fontset))
++
+ (garbage-collect)
+ 
+ ;; At this point, we're ready to resume undo recording for scratch.
+diff --git a/test/lisp/international/fontset-tests.el b/test/lisp/international/fontset-tests.el
+new file mode 100644
+index 0000000..e1433c4
+--- /dev/null
++++ b/test/lisp/international/fontset-tests.el
+@@ -0,0 +1,51 @@
++;;; fontset-tests.el --- Tests for fontset.el  -*- lexical-binding: t; -*-
++
++;; Copyright (C) 2026 Free Software Foundation, Inc.
++
++;; This file is part of GNU Emacs.
++
++;; GNU Emacs is free software: you can redistribute it and/or modify
++;; it under the terms of the GNU General Public License as published by
++;; the Free Software Foundation, either version 3 of the License, or
++;; (at your option) any later version.
++
++;; GNU Emacs is distributed in the hope that it will be useful,
++;; but WITHOUT ANY WARRANTY; without even the implied warranty of
++;; MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE.  See the
++;; GNU General Public License for more details.
++
++;; You should have received a copy of the GNU General Public License
++;; along with GNU Emacs.  If not, see <https://www.gnu.org/licenses/>.
++
++;;; Code:
++
++(require 'ert)
++
++(defun fontset-tests--fonts ()
++  "Return the fonts of the default fontset, for a sample of all characters.
++Leave out duplicates, because building the fontset again adds some."
++  (let ((char 0) (fonts nil))
++    (while (< char #x30000)
++      (push (delete-dups (fontset-font t char t)) fonts)
++      (setq char (+ char (if (< char #x3000) 1 61))))
++    fonts))
++
++(ert-deftest fontset-tests-default-fontset-in-dump ()
++  "The dump has the fontset that a start would otherwise build."
++  (skip-unless (featurep 'pgtk))
++  (should fontset--default-created)
++  (let ((dumped (fontset-tests--fonts))
++        (script-representative-chars (copy-tree script-representative-chars)))
++    (setup-default-fontset)
++    (should (equal (fontset-tests--fonts) dumped))))
++
++(ert-deftest fontset-tests-create-default-fontset-once ()
++  "Creating the default fontset a second time has no effect."
++  (skip-unless (featurep 'pgtk))
++  (let ((before (copy-tree script-representative-chars)))
++    (create-default-fontset)
++    (should (equal script-representative-chars before))))
++
++(provide 'fontset-tests)
++
++;;; fontset-tests.el ends here
