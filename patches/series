@@ -149,3 +149,5 @@
 0192-Flymake-ignore-evaporated-source-overlays-in-post-co.patch
 0193-Flymake-add-regression-tests-for-eol-overlay-paintin.patch
 0194-Flymake-fix-alignment-of-fancy-inline-diagnostics-bu.patch
+0195-Keep-Ediff-in-one-frame-with-the-files-side-by-side.patch
+0196-Make-the-differences-that-are-not-selected-readable-.patch
