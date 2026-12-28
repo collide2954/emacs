@@ -1,0 +1,25 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Eli Zaretskii <eliz@gnu.org>
+Date: Wed, 9 Sep 2026 15:02:57 +0300
+Subject: [PATCH 232/241] Fix the MinGW64 UCRT64 build
+
+* lib-src/ntlib.c: Include <sys/types.h> earlier, due to a bug in
+MinGW64 pthreads_compat.h header.  (Bug#81826)
+
+(cherry picked from commit daae90216448aca232f574f8807055257b7451bf)
+
+diff --git a/lib-src/ntlib.c b/lib-src/ntlib.c
+index 60767a0..85a3709 100644
+--- a/lib-src/ntlib.c
++++ b/lib-src/ntlib.c
+@@ -26,9 +26,9 @@ along with GNU Emacs.  If not, see <https://www.gnu.org/licenses/>.  */
+ #include <windows.h>
+ #include <stdlib.h>
+ #include <stdio.h>
++#include <sys/types.h>
+ #include <time.h>
+ #include <direct.h>
+-#include <sys/types.h>
+ #include <sys/stat.h>
+ #include <math.h>
+ #include <errno.h>

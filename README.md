@@ -13,6 +13,8 @@ This branch has a series of patches and no source of Emacs. A script applies the
 | `source.sh` | Writes the release into a new folder and applies the series |
 | `packaging` | The build and the test of the RPM package |
 | `packaging/train.el` | Typical work that the build records, to tune the C code for it |
+| `windows` | The build and the test of the zip for Windows |
+| `.github/workflows/windows.yml` | Runs both on the computers of GitHub |
 
 **Never change the source directly.** Each change is a patch file in the series, also a fix from upstream.
 
@@ -50,6 +52,21 @@ rpm-ostree install --uninstall emacs ./packaging/out/emacs-*.rpm
 `rpm-ostree upgrade` does not update this package, because no RPM repository has it. If a build is broken, run
 `rpm-ostree rollback` and restart.
 
+## Build for Windows
+
+Each push that changes a patch or the folder `windows` starts the workflow `Windows` on GitHub. It builds Emacs with the
+patches of both series, runs the tests and keeps one zip for 30 days. The zip needs no installation: unpack it into any
+folder, and start `bin\runemacs.exe`.
+
+| File in `windows` | Content |
+|:--|:--|
+| `build.sh` | Builds the zip in the UCRT64 shell of MSYS2 |
+| `packages` | The packages of MSYS2 that the build needs |
+| `grammars` | The grammars for tree-sitter, each with its commit |
+| `tools` | The programs in the zip for commands that call them, such as `grep` |
+| `test.sh`, `known-failures` | The run of the tests, and those that GNU Emacs itself fails on Windows |
+| `check.ps1`, `check.el` | The check of the unpacked zip |
+
 ## Add a patch
 
 1. Write the patched source into a new folder, as a Git repository for this work only:
@@ -60,10 +77,10 @@ rpm-ostree install --uninstall emacs ./packaging/out/emacs-*.rpm
 
 2. Change one thing there, test it, and commit it with one line that names the change. If the manual in `doc` describes
    the old behavior, correct it in the same commit.
-3. Write the commit as the next file of the series. This example is patch 232:
+3. Write the commit as the next file of the series. This example is patch 242:
 
    ```bash
-   git -C /var/tmp/emacs-edit format-patch series --start-number 232 --text --zero-commit --no-signature --no-stat \
+   git -C /var/tmp/emacs-edit format-patch series --start-number 242 --text --zero-commit --no-signature --no-stat \
      --output-directory "$PWD/patches"
    ls patches/*.patch | sed 's#.*/##' >patches/series
    ```

@@ -1,0 +1,22 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Eli Zaretskii <eliz@gnu.org>
+Date: Wed, 9 Sep 2026 20:00:13 +0300
+Subject: [PATCH 233/241] Another fix for MinGW64 build
+
+* src/w32.c: Include <sys/types.h> to avoid compilation error due
+to a bug in MinGW64 pthreads_compat.h header.  (Bug#81826)
+
+(cherry picked from commit 530271f5a01014c1a8c55a942d25068d2f67a646)
+
+diff --git a/src/w32.c b/src/w32.c
+index 409d423..36e514e 100644
+--- a/src/w32.c
++++ b/src/w32.c
+@@ -34,6 +34,7 @@ along with GNU Emacs.  If not, see <https://www.gnu.org/licenses/>.  */
+ #include <fcntl.h>
+ #include <signal.h>
+ #include <sys/file.h>
++#include <sys/types.h>	/* must be before <time.h>, for MinGW64 */
+ #include <time.h>	/* must be before nt/inc/sys/time.h, for MinGW64 */
+ #include <sys/time.h>
+ #include <sys/utime.h>

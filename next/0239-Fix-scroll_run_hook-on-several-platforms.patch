@@ -1,0 +1,119 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Eli Zaretskii <eliz@gnu.org>
+Date: Wed, 30 Sep 2026 16:41:06 +0300
+Subject: [PATCH 239/241] Fix scroll_run_hook on several platforms
+
+* src/haikuterm.c (haiku_scroll_run):
+* src/androidterm.c (android_scroll_run):
+* src/pgtkterm.c (pgtk_scroll_run):
+* src/xterm.c (x_scroll_run):
+* src/w32term.c (w32_scroll_run): Don't copy pixels on screen
+outside of the window's text area.  (Bug#81585)
+
+(cherry picked from commit cac27d1c795108ac7ab6bf22f0884386b02b94e6)
+
+diff --git a/src/androidterm.c b/src/androidterm.c
+index a74b595..bebf008 100644
+--- a/src/androidterm.c
++++ b/src/androidterm.c
+@@ -2674,6 +2674,16 @@ android_scroll_run (struct window *w, struct run *run)
+ 	height = bottom_y - from_y;
+       else
+ 	height = run->height;
++
++      /* Don't draw over the display parts above if destination is off
++         the top of the current window.  */
++      if (to_y < y)
++	{
++	  int d = y - to_y;
++	  height -= d;
++	  to_y += d;
++	  from_y += d;
++	}
+     }
+   else
+     {
+diff --git a/src/haikuterm.c b/src/haikuterm.c
+index b2b8641..ddbc167 100644
+--- a/src/haikuterm.c
++++ b/src/haikuterm.c
+@@ -2945,6 +2945,16 @@ haiku_scroll_run (struct window *w, struct run *run)
+ 	height = bottom_y - from_y;
+       else
+ 	height = run->height;
++
++      /* Don't draw over the display parts above if destination is off
++         the top of the current window.  */
++      if (to_y < y)
++	{
++	  int d = y - to_y;
++	  height -= d;
++	  to_y += d;
++	  from_y += d;
++	}
+     }
+   else
+     {
+diff --git a/src/pgtkterm.c b/src/pgtkterm.c
+index cce9f6d..f40b6c7 100644
+--- a/src/pgtkterm.c
++++ b/src/pgtkterm.c
+@@ -3162,6 +3162,16 @@ pgtk_scroll_run (struct window *w, struct run *run)
+ 	height = bottom_y - from_y;
+       else
+ 	height = run->height;
++
++      /* Don't draw over the display parts above if destination is off
++         the top of the current window.  */
++      if (to_y < y)
++	{
++	  int d = y - to_y;
++	  height -= d;
++	  to_y += d;
++	  from_y += d;
++	}
+     }
+   else
+     {
+diff --git a/src/w32term.c b/src/w32term.c
+index 43d2440..2fdce10 100644
+--- a/src/w32term.c
++++ b/src/w32term.c
+@@ -3160,6 +3160,16 @@ w32_scroll_run (struct window *w, struct run *run)
+       else
+ 	height = run->height;
+ 
++      /* Don't draw over the display parts above if destination is off
++         the top of the current window.  */
++      if (to_y < y)
++	{
++	  int d = y - to_y;
++	  height -= d;
++	  to_y += d;
++	  from_y += d;
++	}
++
+       if (w32_disable_double_buffering)
+ 	expect_dirty = CreateRectRgn (x, y + height, x + width, bottom_y);
+     }
+diff --git a/src/xterm.c b/src/xterm.c
+index 7019f09..d8ab77b 100644
+--- a/src/xterm.c
++++ b/src/xterm.c
+@@ -11733,6 +11733,16 @@ x_scroll_run (struct window *w, struct run *run)
+ 	height = bottom_y - from_y;
+       else
+ 	height = run->height;
++
++      /* Don't draw over the display parts above if destination is off
++         the top of the current window.  */
++      if (to_y < y)
++	{
++	  int d = y - to_y;
++	  height -= d;
++	  to_y += d;
++	  from_y += d;
++	}
+     }
+   else
+     {

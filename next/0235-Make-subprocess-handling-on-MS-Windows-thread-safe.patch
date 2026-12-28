@@ -1,0 +1,235 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Eli Zaretskii <eliz@gnu.org>
+Date: Sun, 20 Dec 2026 14:44:39 +0200
+Subject: [PATCH 235/241] Make subprocess handling on MS-Windows thread-safe
+
+* src/w32proc.c (sys_select): Use stack-based allocation instead
+of static variables.  Last argument is now the current thread as
+seen by thread_select.
+* src/thread.c (release_global_lock, acquire_global_lock): Now
+extern instead of static.
+(struct select_args) [WINDOWSNT]: Change the definition of 'sigmask'
+member.
+* src/thread.h [WINDOWSNT]: Adjust select_func signature.
+* src/process.c [WINDOWSNT]: Adjust prototype of sys_select.
+(Bug#82462)
+
+* test/src/process-tests.el
+(process-tests/multiple-threads-waiting): Remove Windows-specific
+skipping, as the test now works on MS-Windows.
+
+(cherry picked from commit 748486d743985ac738913249a8b2ca29a083687b)
+
+diff --git a/src/process.c b/src/process.c
+index 6ba1019..d59a56c 100644
+--- a/src/process.c
++++ b/src/process.c
+@@ -149,7 +149,7 @@ static struct rlimit nofile_limit;
+ 
+ #ifdef WINDOWSNT
+ extern int sys_select (int, fd_set *, fd_set *, fd_set *,
+-                       const struct timespec *, const sigset_t *);
++                       const struct timespec *, struct thread_state *);
+ #endif
+ 
+ /* Work around GCC 4.3.0 bug with strict overflow checking; see
+diff --git a/src/thread.c b/src/thread.c
+index 1d2eefe..6c97299 100644
+--- a/src/thread.c
++++ b/src/thread.c
+@@ -77,7 +77,7 @@ extern volatile int interrupt_input_blocked;
+ 
+ 
+ 
+-static void
++void
+ release_global_lock (void)
+ {
+   sys_mutex_unlock (&global_lock);
+@@ -154,7 +154,7 @@ post_acquire_global_lock (struct thread_state *self)
+     }
+ }
+ 
+-static void
++void
+ acquire_global_lock (struct thread_state *self)
+ {
+   sys_mutex_lock (&global_lock);
+@@ -605,7 +605,11 @@ struct select_args
+   fd_set *wfds;
+   fd_set *efds;
+   struct timespec *timeout;
++#ifdef WINDOWSNT
++  struct thread_state *sigmask;
++#else
+   sigset_t *sigmask;
++#endif
+   int result;
+ };
+ 
+@@ -652,7 +656,14 @@ thread_select (select_func *func, int max_fds, fd_set *rfds,
+   sa.wfds = wfds;
+   sa.efds = efds;
+   sa.timeout = timeout;
++#ifndef WINDOWSNT
+   sa.sigmask = sigmask;
++#else
++  /* Windows emulation of pselect doesn't need the signal mask, but it
++     does need the current thread.  Kludge alert! */
++  (void)sigmask;
++  sa.sigmask = current_thread;
++#endif
+ #if defined HAVE_ANDROID && !defined ANDROID_STUBIFY
+   android_before_select ();
+ #endif /* HAVE_ANDROID && !defined ANDROID_STUBIFY */
+diff --git a/src/thread.h b/src/thread.h
+index c9511b5..e304fd2 100644
+--- a/src/thread.h
++++ b/src/thread.h
+@@ -339,14 +339,21 @@ extern void finalize_one_thread (struct thread_state *state);
+ extern void finalize_one_mutex (struct Lisp_Mutex *);
+ extern void finalize_one_condvar (struct Lisp_CondVar *);
+ extern void maybe_reacquire_global_lock (void);
++extern void acquire_global_lock (struct thread_state *);
++extern void release_global_lock (void);
+ 
+ extern void init_threads (void);
+ extern void syms_of_threads (void);
+ extern bool main_thread_p (const void *);
+ extern bool in_current_thread (void);
+ 
++#ifdef WINDOWSNT
++typedef int select_func (int, fd_set *, fd_set *, fd_set *,
++			 const struct timespec *, struct thread_state *);
++#else
+ typedef int select_func (int, fd_set *, fd_set *, fd_set *,
+ 			 const struct timespec *, const sigset_t *);
++#endif
+ 
+ int thread_select  (select_func *func, int max_fds, fd_set *rfds,
+ 		    fd_set *wfds, fd_set *efds, struct timespec *timeout,
+diff --git a/src/w32proc.c b/src/w32proc.c
+index cb72b34..08bc29a 100644
+--- a/src/w32proc.c
++++ b/src/w32proc.c
+@@ -74,7 +74,7 @@ extern BOOL g_b_init_compare_string_w;
+ extern BOOL g_b_init_debug_break_process;
+ 
+ int sys_select (int, SELECT_TYPE *, SELECT_TYPE *, SELECT_TYPE *,
+-		const struct timespec *, const sigset_t *);
++		const struct timespec *, struct thread_state *);
+ 
+ /* Signal handlers...SIG_DFL == 0 so this is initialized correctly.  */
+ static signal_handler sig_handlers[NSIG];
+@@ -3076,12 +3076,18 @@ extern int proc_buffered_char[];
+ 
+ int
+ sys_select (int nfds, SELECT_TYPE *rfds, SELECT_TYPE *wfds, SELECT_TYPE *efds,
+-	    const struct timespec *timeout, const sigset_t *ignored)
++	    const struct timespec *timeout, struct thread_state *cth)
+ {
+-  static SELECT_TYPE orfds, owfds;
+-  static child_process *cps[MAX_CHILDREN];
+-  static HANDLE wait_hnd[MAXDESC + MAX_CHILDREN];
+-  static int fdindex[MAXDESC];   /* mapping from wait handles back to descriptors */
++  SELECT_TYPE orfds, owfds;
++  /* Implementation note: the following arrays used to be static, to
++     avoid large stack-based allocations.  But that made this function
++     not thread-safe, and the resulting stack usage (with MAXDESC = 2K
++     and MAX_CHILDREN = 1K) -- 40 KB in 64-bit builds and 24 KB in
++     32-bit builds -- should not present a problem on Windows.  So now
++     these are allocated off the stack.  */
++  child_process *cps[MAX_CHILDREN];
++  HANDLE wait_hnd[MAXDESC + MAX_CHILDREN];
++  int fdindex[MAXDESC];   /* mapping from wait handles back to descriptors */
+   DWORD timeout_ms, start_time;
+   int i, nh, nc, nr;
+   DWORD active;
+@@ -3130,6 +3136,18 @@ sys_select (int nfds, SELECT_TYPE *rfds, SELECT_TYPE *wfds, SELECT_TYPE *efds,
+       nh++;
+     }
+ 
++  /* The code below manipulates global data structures: the fd_info[]
++     array and the child_procs[] array.  This function is called with
++     the global lock released, so several threads could enter
++     simultaneously if they all start processes or wait for input.  We
++     cannot allow more than one of these threads to manipulate these
++     global data structures at any given time.  So we take the lock
++     before we start messing with those globals, and release it only
++     when we are going to call the waiting API.  Then we take the lock
++     again after the waiting API returns, for processing the results.  */
++
++  acquire_global_lock (cth);
++
+   /* Build a list of pipe handles to wait on.  */
+   for (i = 0; i < nfds; i++)
+     if (FD_ISSET (i, &orfds) || FD_ISSET (i, &owfds))
+@@ -3149,12 +3167,16 @@ sys_select (int nfds, SELECT_TYPE *rfds, SELECT_TYPE *wfds, SELECT_TYPE *efds,
+ 	    if (rfds && detect_input_pending ())
+ 	      {
+ 		FD_SET (i, rfds);
++		release_global_lock ();
+ 		return 1;
+ 	      }
+ 	    else if (noninteractive)
+ 	      {
+ 		if (handle_file_notifications (NULL))
+-		  return 1;
++		  {
++		    release_global_lock ();
++		    return 1;
++		  }
+ 	      }
+ 	  }
+ 	else
+@@ -3260,6 +3282,8 @@ sys_select (int nfds, SELECT_TYPE *rfds, SELECT_TYPE *wfds, SELECT_TYPE *efds,
+ 	nc++;
+       }
+ 
++  release_global_lock ();
++
+   /* Nothing to look for, so we didn't find anything */
+   if (nh + nc == 0)
+     {
+@@ -3314,6 +3338,10 @@ sys_select (int nfds, SELECT_TYPE *rfds, SELECT_TYPE *wfds, SELECT_TYPE *efds,
+   else
+     emacs_abort ();
+ 
++  /* Take the global lock again before processing global data
++     structures.  */
++  acquire_global_lock (cth);
++
+   /* Loop over all handles after active (now officially documented as
+      being the first signaled handle in the array).  We do this to
+      ensure fairness, so that all channels with data available will be
+@@ -3381,6 +3409,7 @@ sys_select (int nfds, SELECT_TYPE *rfds, SELECT_TYPE *wfds, SELECT_TYPE *efds,
+ 	{
+ 	  /* Quit (C-g) was detected.  */
+ 	  errno = EINTR;
++	  release_global_lock ();
+ 	  return -1;
+ 	}
+       else if (rfds && fdindex[active] == 0)
+@@ -3448,6 +3477,8 @@ sys_select (int nfds, SELECT_TYPE *rfds, SELECT_TYPE *wfds, SELECT_TYPE *efds,
+ 	}
+     }
+ 
++  release_global_lock ();
++
+   return nr;
+ }
+ 
+diff --git a/test/src/process-tests.el b/test/src/process-tests.el
+index 05be03a..3090a77 100644
+--- a/test/src/process-tests.el
++++ b/test/src/process-tests.el
+@@ -959,9 +959,6 @@ have written output."
+ 
+ (ert-deftest process-tests/multiple-threads-waiting ()
+   :tags (if (getenv "EMACS_EMBA_CI") '(:unstable))
+-  ;; This test assumes too much of Posix functionality, and thus is
+-  ;; unreliable on MS-Windows.
+-  (skip-when (eq system-type 'windows-nt))
+   (skip-unless (fboundp 'make-thread))
+   (with-timeout (60 (ert-fail "Test timed out"))
+     (process-tests--with-processes processes

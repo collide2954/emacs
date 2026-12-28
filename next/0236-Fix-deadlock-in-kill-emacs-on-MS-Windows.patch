@@ -1,0 +1,87 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Eli Zaretskii <eliz@gnu.org>
+Date: Sat, 31 Oct 2026 19:21:25 +0200
+Subject: [PATCH 236/241] Fix deadlock in 'kill-emacs' on MS-Windows
+
+* src/w32proc.c (stop_timer_thread): Now returns a value: 1 if
+successfully stopped the thread, zero otherwise.
+(term_timers): Delete critical sections only if the corresponding
+thread was successfully stopped.  (Bug#28472)
+
+(cherry picked from commit 348e2f0c849b4ba57127bd2d20c3414f7df9bf21)
+
+diff --git a/src/w32proc.c b/src/w32proc.c
+index 08bc29a..bd7bf72 100644
+--- a/src/w32proc.c
++++ b/src/w32proc.c
+@@ -572,7 +572,7 @@ timer_loop (LPVOID arg)
+   return 0;
+ }
+ 
+-static void
++static int
+ stop_timer_thread (int which)
+ {
+   struct itimer_data *itimer =
+@@ -585,7 +585,7 @@ stop_timer_thread (int which)
+   itimer->terminate = 1;
+ 
+   if (itimer->timer_thread == NULL)
+-    return;
++    return 1;
+ 
+   /* Wait for the timer thread to terminate voluntarily, then kill it
+      if it doesn't.  This loop waits twice more than the maximum
+@@ -600,8 +600,15 @@ stop_timer_thread (int which)
+   if ((status == FALSE && (err = GetLastError ()) == ERROR_INVALID_HANDLE)
+       || exit_code == STILL_ACTIVE)
+     {
++      /* If we failed to stop the thread in time, let the OS do it for us.
++         Reportedly, this can happen under system-wide memory-pressure
++         situation, because when a thread exits, Windows triggers the
++         DLL_THREAD_DETACH calls for all the loaded modules, which
++         include the *.eln files, of which there can be a large number.
++         Forcefully terminating a thread in that case can lead to a
++         deadlock.  */
+       if (!(status == FALSE && err == ERROR_INVALID_HANDLE))
+-	TerminateThread (itimer->timer_thread, 0);
++	return 0;
+     }
+ 
+   /* Clean up.  */
+@@ -612,24 +619,30 @@ stop_timer_thread (int which)
+       CloseHandle (itimer->caller_thread);
+       itimer->caller_thread = NULL;
+     }
++
++  return 1;
+ }
+ 
+ /* This is called at shutdown time from term_ntproc.  */
+ void
+ term_timers (void)
+ {
++  int real_stopped = 1, prof_stopped = 1;
+   if (real_itimer.timer_thread)
+-    stop_timer_thread (ITIMER_REAL);
++    real_stopped = stop_timer_thread (ITIMER_REAL);
+   if (prof_itimer.timer_thread)
+-    stop_timer_thread (ITIMER_PROF);
++    prof_stopped = stop_timer_thread (ITIMER_PROF);
+ 
+   /* We are going to delete the critical sections, so timers cannot
+      work after this.  */
+   disable_itimers = 1;
+ 
+-  DeleteCriticalSection (&crit_real);
+-  DeleteCriticalSection (&crit_prof);
+-  DeleteCriticalSection (&crit_sig);
++  if (real_stopped)
++    DeleteCriticalSection (&crit_real);
++  if (prof_stopped)
++    DeleteCriticalSection (&crit_prof);
++  if (real_stopped && prof_stopped)
++    DeleteCriticalSection (&crit_sig);
+ }
+ 
+ /* This is called at initialization time from init_ntproc.  */

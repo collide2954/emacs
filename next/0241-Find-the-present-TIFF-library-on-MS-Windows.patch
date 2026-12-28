@@ -1,0 +1,60 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Brett Gilio <194427610+collide2954@users.noreply.github.com>
+Date: Mon, 28 Dec 2026 23:36:34 +0000
+Subject: [PATCH 241/241] Find the present TIFF library on MS-Windows
+
+* lisp/term/w32-nt.el (dynamic-library-alist): Add libtiff-6.dll, which
+MSYS2 has had since version 4.5 of the library.
+* test/misc/test-windows.el: New file.
+
+diff --git a/lisp/term/w32-nt.el b/lisp/term/w32-nt.el
+index 46c0c28..f10a797 100644
+--- a/lisp/term/w32-nt.el
++++ b/lisp/term/w32-nt.el
+@@ -63,7 +63,7 @@
+ 	 '(png "libpng12d.dll" "libpng12.dll" "libpng3.dll" "libpng.dll"
+ 	       ;; these are libpng 1.2.8 from GTK+
+ 	       "libpng13d.dll" "libpng13.dll"))
+-       '(tiff "libtiff-5.dll" "libtiff3.dll" "libtiff.dll")
++       '(tiff "libtiff-6.dll" "libtiff-5.dll" "libtiff3.dll" "libtiff.dll")
+        (if (> libjpeg-version 62)
+ 	   ;; Versions of libjpeg after 6b are incompatible with
+ 	   ;; earlier versions, and each of versions 7, 8, and 9 is
+diff --git a/test/misc/test-windows.el b/test/misc/test-windows.el
+new file mode 100644
+index 0000000..82a4d7e
+--- /dev/null
++++ b/test/misc/test-windows.el
+@@ -0,0 +1,32 @@
++;;; test-windows.el --- Tests for the changes to MS-Windows  -*- lexical-binding: t; -*-
++
++;; Copyright (C) 2026 Brett Gilio
++
++;; This program is free software; you can redistribute it and/or modify
++;; it under the terms of the GNU General Public License as published by
++;; the Free Software Foundation, either version 3 of the License, or
++;; (at your option) any later version.
++
++;; This program is distributed in the hope that it will be useful,
++;; but WITHOUT ANY WARRANTY; without even the implied warranty of
++;; MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE.  See the
++;; GNU General Public License for more details.
++
++;; You should have received a copy of the GNU General Public License
++;; along with this program.  If not, see <https://www.gnu.org/licenses/>.
++
++;;; Code:
++
++(require 'ert)
++
++(ert-deftest test-windows-image-libraries ()
++  "Emacs finds the library for each type of image that it was built for."
++  (skip-unless (eq system-type 'windows-nt))
++  (dolist (type '(png jpeg gif tiff svg webp))
++    (when (memq type image-types)
++      (ert-info ((format "Type: %s" type))
++        (should (init-image-library type))))))
++
++(provide 'test-windows)
++
++;;; test-windows.el ends here

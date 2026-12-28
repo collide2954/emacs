@@ -1,2 +1,12 @@
 0230-Tell-programs-in-a-terminal-if-the-background-is-lig.patch
 0231-Wake-a-Lisp-thread-when-another-one-handles-what-it-.patch
+0232-Fix-the-MinGW64-UCRT64-build.patch
+0233-Another-fix-for-MinGW64-build.patch
+0234-Support-Tree-sitter-v0.27-in-the-MinGW-builds.patch
+0235-Make-subprocess-handling-on-MS-Windows-thread-safe.patch
+0236-Fix-deadlock-in-kill-emacs-on-MS-Windows.patch
+0237-Make-_sys_wait_connect-on-w32-more-robust.patch
+0238-MS-Windows-specific-fixes-of-font-selection.patch
+0239-Fix-scroll_run_hook-on-several-platforms.patch
+0240-Don-t-assume-emacs-is-in-the-path-on-MS-Windows.patch
+0241-Find-the-present-TIFF-library-on-MS-Windows.patch

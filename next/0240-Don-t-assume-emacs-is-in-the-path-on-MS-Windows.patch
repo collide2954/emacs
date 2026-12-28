@@ -1,0 +1,27 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Robert Pluim <rpluim@gmail.com>
+Date: Wed, 2 Dec 2026 15:16:15 +0100
+Subject: [PATCH 240/241] Don't assume emacs is in the path on MS-Windows
+
+* test/src/process-tests.el (process-sentinel-interrupt-event):
+Use 'invocation-name' and 'invocation-directory' to find the
+emacs binary.
+
+(cherry picked from commit 58c751e7e48bd497da00918c26a532813ea66072)
+
+diff --git a/test/src/process-tests.el b/test/src/process-tests.el
+index 3090a77..a07a476 100644
+--- a/test/src/process-tests.el
++++ b/test/src/process-tests.el
+@@ -1055,7 +1055,10 @@ Return nil if FILENAME doesn't exist."
+   (with-temp-buffer
+     (let* ((proc-buf (current-buffer))
+ 	   ;; Start a new emacs process to wait idly until interrupted.
+-	   (cmd "emacs -Q -batch --eval=\"(sit-for 50000)\"")
++	   (cmd (concat
++                 (expand-file-name invocation-name
++                                  invocation-directory)
++                 " -Q -batch --eval=\"(sit-for 50000)\""))
+ 	   (proc (start-file-process-shell-command
+                   "test/process-sentinel-signal-event" proc-buf cmd))
+ 	   (events '()))

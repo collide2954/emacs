@@ -1,0 +1,58 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Robert Pluim <rpluim@gmail.com>
+Date: Fri, 20 Nov 2026 11:12:08 +0100
+Subject: [PATCH 237/241] Make _sys_wait_connect on w32 more robust
+
+* src/w32.c (_sys_wait_connect): Call WSACloseEvent whether the
+WSAEventSelect failed or succeeded, otherwise the handle leaks.
+If the WSAEnumNetworkEvents fails, don't access the events
+structure, it won't contain valid info.
+
+(cherry picked from commit de16547aa0b5a22a5ca18c5a839ef194c87e7a79)
+
+diff --git a/src/w32.c b/src/w32.c
+index 36e514e..ed77ee7 100644
+--- a/src/w32.c
++++ b/src/w32.c
+@@ -9094,24 +9094,31 @@ _sys_wait_connect (int fd)
+ 	     connection, or it could be a failure.  Find out
+ 	     which one is it.  */
+ 	  WSANETWORKEVENTS events;
++	  int event_rc;
+ 
+-	  pfn_WSAEnumNetworkEvents (SOCK_HANDLE (fd), hEv, &events);
+-	  if ((events.lNetworkEvents & FD_CONNECT) != 0
+-	      && events.iErrorCode[FD_CONNECT_BIT])
++	  event_rc = pfn_WSAEnumNetworkEvents (SOCK_HANDLE (fd), hEv, &events);
++	  if (event_rc != 0)
+ 	    {
+ 	      cp->status = STATUS_CONNECT_FAILED;
+-	      cp->errcode = events.iErrorCode[FD_CONNECT_BIT];
++	      cp->errcode = pfn_WSAGetLastError ();
+ 	    }
+ 	  else
+-	    {
+-	      cp->status = STATUS_READ_SUCCEEDED;
+-	      cp->errcode = 0;
+-	    }
++	    if ((events.lNetworkEvents & FD_CONNECT) != 0
++		&& events.iErrorCode[FD_CONNECT_BIT])
++	      {
++		cp->status = STATUS_CONNECT_FAILED;
++		cp->errcode = events.iErrorCode[FD_CONNECT_BIT];
++	      }
++	    else
++	      {
++		cp->status = STATUS_READ_SUCCEEDED;
++		cp->errcode = 0;
++	      }
+ 	}
+       pfn_WSAEventSelect (SOCK_HANDLE (fd), NULL, 0);
+     }
+-  else
+-    pfn_WSACloseEvent (hEv);
++  /* Always close the event, otherwise it leaks.  */
++  pfn_WSACloseEvent (hEv);
+ 
+   return cp->status;
+ }
