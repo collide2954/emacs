@@ -19,6 +19,30 @@ Requires:       emacs-filesystem
 Requires:       google-noto-sans-mono-vf-fonts
 Requires:       libgccjit
 Requires:       libpixbufloader-xpm.so()(64bit)
+Requires:       libtree-sitter-bash
+Requires:       libtree-sitter-c
+Requires:       libtree-sitter-c-sharp
+Requires:       libtree-sitter-cmake
+Requires:       libtree-sitter-cpp
+Requires:       libtree-sitter-css
+Requires:       libtree-sitter-elixir
+Requires:       libtree-sitter-go
+Requires:       libtree-sitter-heex
+Requires:       libtree-sitter-html
+Requires:       libtree-sitter-java
+Requires:       libtree-sitter-javascript
+Requires:       libtree-sitter-jsdoc
+Requires:       libtree-sitter-json
+Requires:       libtree-sitter-lua
+Requires:       libtree-sitter-markdown
+Requires:       libtree-sitter-php
+Requires:       libtree-sitter-phpdoc
+Requires:       libtree-sitter-python
+Requires:       libtree-sitter-ruby
+Requires:       libtree-sitter-rust
+Requires:       libtree-sitter-toml
+Requires:       libtree-sitter-typescript
+Requires:       libtree-sitter-yaml
 Provides:       emacs(bin) = %{epoch}:%{version}-%{release}
 # The packages of Fedora install the same files.
 Conflicts:      emacs-common

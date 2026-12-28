@@ -8,7 +8,7 @@ This branch has a series of patches and no source of Emacs. A script applies the
 | `release` | The tag of the release and its commit |
 | `patches/*.patch` | One change in each file, with its author |
 | `patches/series` | The order of the patches |
-| `next` | The patches for the package after this one, with their own `series` |
+| `next` | Only while a package is in work: the patches for the one after it, with their own `series` |
 | `release.sh` | Checks the tag of the release and the list of patches |
 | `source.sh` | Writes the release into a new folder and applies the series |
 | `packaging` | The build and the test of the RPM package |
@@ -59,10 +59,10 @@ rpm-ostree install --uninstall emacs ./packaging/out/emacs-*.rpm
 
 2. Change one thing there, test it, and commit it with one line that names the change. If the manual in `doc` describes
    the old behavior, correct it in the same commit.
-3. Write the commit as the next file of the series. This example is patch 58:
+3. Write the commit as the next file of the series. This example is patch 153:
 
    ```bash
-   git -C /var/tmp/emacs-edit format-patch series --start-number 58 --zero-commit --no-signature --no-stat \
+   git -C /var/tmp/emacs-edit format-patch series --start-number 153 --zero-commit --no-signature --no-stat \
      --output-directory "$PWD/patches"
    ls patches/*.patch | sed 's#.*/##' >patches/series
    ```
@@ -81,7 +81,7 @@ git mv next/*.patch patches/
 ls patches/*.patch | sed 's#.*/##' >patches/series
 ```
 
-`next/requires` lists the Fedora packages that the new patches need. Add a `Requires:` line for each to
+`next/requires` can list the Fedora packages that the new patches need. Add a `Requires:` line for each to
 `packaging/emacs.spec`, then delete the folder with `git rm next/series next/requires`.
 
 ## Move to a new release
