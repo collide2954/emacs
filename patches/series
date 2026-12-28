@@ -151,3 +151,8 @@
 0194-Flymake-fix-alignment-of-fancy-inline-diagnostics-bu.patch
 0195-Keep-Ediff-in-one-frame-with-the-files-side-by-side.patch
 0196-Make-the-differences-that-are-not-selected-readable-.patch
+0197-Keep-the-default-fontset-in-the-dump.patch
+0198-Do-not-read-the-GTK-theme-again-for-each-frame.patch
+0199-Fit-the-list-of-keys-exactly-on-a-graphical-frame.patch
+0200-Preload-the-libraries-of-the-modes-that-are-on-by-de.patch
+0201-Center-the-startup-screen-in-its-window.patch
