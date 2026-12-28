@@ -5,3 +5,7 @@
 0171-List-folders-first-and-numbers-in-their-order-in-Dir.patch
 0172-Keep-Dired-up-to-date-and-in-one-buffer.patch
 0173-Show-the-Git-state-of-files-in-Dired.patch
+0174-Send-Tramp-shell-setup-commands-in-batches.patch
+0175-Batch-Tramp-script-definitions-with-their-first-invo.patch
+0176-Reuse-cached-file-attributes-in-tramp-skeleton-file-.patch
+0177-Do-without-lock-files-on-remote-machines-and-cache-f.patch

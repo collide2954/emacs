@@ -1,0 +1,37 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Naoya Yamashita <conao3@gmail.com>
+Date: Tue, 22 Dec 2026 06:58:52 +0900
+Subject: [PATCH 176/177] Reuse cached file-attributes in
+ tramp-skeleton-file-exists-p
+
+* lisp/net/tramp.el (tramp-skeleton-file-exists-p): Reuse cached
+"file-attributes" values, including cached nil, after calling
+`file-symlink-p' so BODY does not run a redundant remote check.
+(Bug#82466)
+
+[Includes de768b41, which removes a needless check.]
+
+(cherry picked from commit 4dd12439c1e3f4df1fc5a77c48a67d7f3a2bbe06)
+
+diff --git a/lisp/net/tramp.el b/lisp/net/tramp.el
+index dc02ffd..ea41701 100644
+--- a/lisp/net/tramp.el
++++ b/lisp/net/tramp.el
+@@ -3877,14 +3877,15 @@ BODY is the backend specific code."
+ 	      ;; Examine `file-attributes' cache to see if request can
+ 	      ;; be satisfied without remote operation.
+ 	      ((and-let*
+-		   (((tramp-file-property-p v localname "file-attributes"))
+-		    (fa (tramp-get-file-property v localname "file-attributes"))
++		   ((fa (tramp-get-file-property v localname "file-attributes"))
+ 		    ((not (stringp (car fa)))))))
+ 	      ;; Symlink to a non-existing target counts as nil.
+ 	      ;; Protect against cyclic symbolic links.
+ 	      ((file-symlink-p ,filename)
+ 	       (ignore-errors
+ 		 (file-exists-p (file-truename ,filename))))
++	      ((tramp-file-property-p v localname "file-attributes")
++	       (and (tramp-get-file-property v localname "file-attributes") t))
+ 	      (t ,@body)))))))
+ 
+ (defmacro tramp-skeleton-file-local-copy (filename &rest body)

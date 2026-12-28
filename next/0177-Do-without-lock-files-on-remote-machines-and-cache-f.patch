@@ -1,0 +1,163 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Brett Gilio <194427610+collide2954@users.noreply.github.com>
+Date: Mon, 28 Dec 2026 08:37:37 +0000
+Subject: [PATCH 177/177] Do without lock files on remote machines, and cache
+ for a minute
+
+Each lock file takes several round trips.  Saving still warns if the file
+has changed on the other machine.
+
+* lisp/files.el (remote-file-name-inhibit-locks)
+(remote-file-name-inhibit-cache): Change the defaults.
+* doc/emacs/files.texi (Interlocking):
+* doc/lispref/files.texi (File Locks):
+* doc/misc/tramp.texi (Auto-save File Lock and Backup, Frequently Asked
+Questions): Describe them.
+* test/misc/test-personal-defaults.el (personal-defaults-remote-files):
+New test.
+
+diff --git a/doc/emacs/files.texi b/doc/emacs/files.texi
+index 1cb1850..4c8f5d8 100644
+--- a/doc/emacs/files.texi
++++ b/doc/emacs/files.texi
+@@ -935,8 +935,10 @@ place, one way to compare the buffer to its file is the @kbd{M-x
+ diff-buffer-with-file} command.  @xref{Comparing Files}.
+ 
+ @vindex remote-file-name-inhibit-locks
+-  You can prevent the creation of remote lock files by setting the
+-variable @code{remote-file-name-inhibit-locks} to @code{t}.
++  By default, Emacs does not create lock files for remote files, because
++each of them takes several round trips to the other machine.  To create
++them, set the variable @code{remote-file-name-inhibit-locks} to
++@code{nil}.
+ 
+ @cindex lock-file-mode
+   The minor mode @code{lock-file-mode}, called interactively, toggles
+diff --git a/doc/lispref/files.texi b/doc/lispref/files.texi
+index f86a18f..a5633b2 100644
+--- a/doc/lispref/files.texi
++++ b/doc/lispref/files.texi
+@@ -838,8 +838,8 @@ with your own version that makes the decision in another way.
+ @end defun
+ 
+ @defopt remote-file-name-inhibit-locks
+-You can prevent the creation of remote lock files by setting the
+-variable @code{remote-file-name-inhibit-locks} to @code{t}.
++If this variable is non-@code{nil}, the default, Emacs does not create
++lock files for remote files.
+ @end defopt
+ 
+ @deffn Command lock-file-mode
+diff --git a/doc/misc/tramp.texi b/doc/misc/tramp.texi
+index 9f1a1d0..befaaab 100644
+--- a/doc/misc/tramp.texi
++++ b/doc/misc/tramp.texi
+@@ -3483,8 +3483,8 @@ sessions, or via different remote connections.  Be careful with such
+ settings.
+ 
+ @vindex remote-file-name-inhibit-locks
+-Setting @code{remote-file-name-inhibit-locks} to non-@code{nil}
+-prevents the creation of remote lock files at all.
++By default, no lock files are created for remote files at all.  To have
++them, set @code{remote-file-name-inhibit-locks} to @code{nil}.
+ 
+ @vindex tramp-allow-unsafe-temporary-files
+ Per default, @value{tramp} asks for confirmation if a
+@@ -5458,7 +5458,8 @@ Keep the file @code{tramp-persistency-file-name}, which is where
+ is enabled by default.  Don't disable it.
+ 
+ @vindex remote-file-name-inhibit-cache
+-Set @code{remote-file-name-inhibit-cache} to @code{nil} if remote
++By default, the information about files is used for 60 seconds.  Set
++@code{remote-file-name-inhibit-cache} to @code{nil} if remote
+ files are not independently updated outside @value{tramp}'s control.
+ That cache cleanup will be necessary if the remote directories or
+ files are updated independent of @value{tramp}.
+@@ -5485,9 +5486,9 @@ about, for example:
+ 
+ @vindex remote-file-name-inhibit-locks
+ @item
+-Disable file locks.  Set @code{remote-file-name-inhibit-locks} to
+-@code{t} if you know that different Emacs sessions are not modifying
+-the same remote file.
++Do without file locks.  This is the default for remote files.  Emacs
++still warns you before it saves a file that has changed on the remote
++host since you visited it.
+ 
+ @vindex remote-file-name-inhibit-auto-save
+ @item
+diff --git a/lisp/files.el b/lisp/files.el
+index b6d930f..0953202 100644
+--- a/lisp/files.el
++++ b/lisp/files.el
+@@ -564,8 +564,8 @@ using a transform that puts the lock files on a local file system."
+                                   (secure-hash-algorithms)))))
+   :version "28.1")
+ 
+-(defcustom remote-file-name-inhibit-locks nil
+-  "Whether to create file locks for remote files."
++(defcustom remote-file-name-inhibit-locks t
++  "Non-nil means do not create lock files for remote files."
+   :group 'files
+   :group 'tramp
+   :version "28.1"
+@@ -1463,7 +1463,7 @@ Tip: You can use this expansion of remote identifier components
+   :group 'environment
+   :type 'file)
+ 
+-(defcustom remote-file-name-inhibit-cache 10
++(defcustom remote-file-name-inhibit-cache 60
+   "Whether to use the remote file-name cache for read access.
+ When nil, never expire cached values (caution).
+ When t, never use the cache (safe, but may be slow).
+diff --git a/test/misc/test-personal-defaults.el b/test/misc/test-personal-defaults.el
+index 51b11e7..e56682b 100644
+--- a/test/misc/test-personal-defaults.el
++++ b/test/misc/test-personal-defaults.el
+@@ -409,6 +409,46 @@ The new Emacs runs in a terminal of its own."
+                   (list new gone (buffer-live-p marked)))))
+             '(t t t)))))
+ 
++;; Remote files have no lock files, and information about them is used for
++;; a minute, but saving still finds a change on the other machine.
++(ert-deftest personal-defaults-remote-files ()
++  (require 'tramp)
++  (should (eq (default-value 'remote-file-name-inhibit-locks) t))
++  (should (eql (default-value 'remote-file-name-inhibit-cache) 60))
++  (skip-unless (file-executable-p "/bin/sh"))
++  (ert-with-temp-directory dir
++    (let* ((tramp-methods
++            (cons '("shell" (tramp-login-program "/bin/sh") (tramp-login-args (("-i")))
++                    (tramp-remote-shell "/bin/sh") (tramp-remote-shell-args ("-c"))
++                    (tramp-connection-timeout 10))
++                  tramp-methods))
++           (tramp-default-host-alist `(("\\`shell\\'" nil ,(system-name))))
++           (tramp-persistency-file-name nil)
++           (tramp-verbose 1)
++           (local (expand-file-name "letter" dir))
++           (create-lockfiles t)
++           (asked nil))
++      (write-region "Dear\n" nil local nil 'silent)
++      (let ((buffer (find-file-noselect (concat "/shell::" local))))
++        (unwind-protect
++            (with-current-buffer buffer
++              (insert "x")
++              (should-not (directory-files dir nil "\\`\\.#"))
++              (write-region "Changed there\n" nil local nil 'silent)
++              (set-file-times local (time-add nil 100))
++              (cl-letf (((symbol-function 'yes-or-no-p)
++                         (lambda (&rest _) (setq asked t) nil))
++                        ((symbol-function 'read-char-choice)
++                         (lambda (&rest _) (setq asked t) ?n)))
++                (ignore-errors (save-buffer)))
++              (should asked)
++              (should (equal (with-temp-buffer (insert-file-contents local)
++                                               (buffer-string))
++                             "Changed there\n")))
++          (with-current-buffer buffer (set-buffer-modified-p nil))
++          (kill-buffer buffer)
++          (tramp-cleanup-all-connections))))))
++
+ (provide 'test-personal-defaults)
+ 
+ ;;; test-personal-defaults.el ends here
