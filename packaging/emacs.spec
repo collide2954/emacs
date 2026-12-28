@@ -11,7 +11,7 @@ Epoch:          1
 Version:        %{emacs_version}
 Release:        %{patch_count}.patched%{?dist}
 Summary:        GNU Emacs with personal patches, for Wayland
-License:        GPL-3.0-or-later AND GFDL-1.3-no-invariants-or-later AND BSD-3-Clause AND CC0-1.0
+License:        GPL-3.0-or-later AND GFDL-1.3-no-invariants-or-later AND BSD-3-Clause AND CC0-1.0 AND (LAL-1.3 OR CC-BY-SA-2.0)
 URL:            https://github.com/collide2954/emacs
 Source0:        emacs-%{version}.tar
 
@@ -58,6 +58,11 @@ Wayland, and its Lisp files are compiled to native code.
 
 %prep
 %autosetup -p1
+# The start screen shows the number of patches, and this list behind it.
+while read -r name; do
+    git mailinfo /dev/null /dev/null <"%{_sourcedir}/$name" | sed -n 's/^Subject: //p'
+done <%{_sourcedir}/series >etc/PATCHES
+test "$(wc -l <etc/PATCHES)" -eq %{patch_count}
 
 %build
 ./autogen.sh autoconf

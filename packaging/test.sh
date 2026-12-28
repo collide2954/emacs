@@ -19,10 +19,14 @@ weston --backend=headless --fake-seat --socket=$WAYLAND_DISPLAY >/tmp/weston.log
 for _ in $(seq 50); do [ -S "$XDG_RUNTIME_DIR/$WAYLAND_DISPLAY" ] && break; sleep 0.2; done
 timeout 60 emacs -Q --eval '(run-with-timer 1 nil (lambda ()
   (require (quote dired))
-  (with-temp-file "/tmp/result"
-    (insert (format "%s, window system %s, %sx%s, native Lisp %s, visible %s\n"
-      emacs-version (framep (selected-frame)) (frame-pixel-width) (frame-pixel-height)
-      (native-comp-function-p (symbol-function (quote dired))) (frame-visible-p (selected-frame)))))
+  (display-startup-screen)
+  (goto-char (point-min))
+  (re-search-forward "^GNU Emacs .* with [0-9]+ patches$")
+  (let ((start (match-string 0)))
+    (with-temp-file "/tmp/result"
+      (insert (format "%s, window system %s, %sx%s, native Lisp %s, visible %s\n"
+        start (framep (selected-frame)) (frame-pixel-width) (frame-pixel-height)
+        (native-comp-function-p (symbol-function (quote dired))) (frame-visible-p (selected-frame))))))
   (kill-emacs (if (eq (framep (selected-frame)) (quote pgtk)) 0 1))))' || { cat /tmp/weston.log; exit 1; }
 cat /tmp/result
 CHECK

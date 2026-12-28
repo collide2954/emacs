@@ -120,3 +120,4 @@
 0163-Use-a-hash-table-for-long-lists-in-cl-seq.el.patch
 0164-Decode-a-long-URL-in-one-pass.patch
 0165-Collect-garbage-after-16-MB-of-new-data-instead-of-0.patch
+0166-Show-a-patched-gnu-on-the-startup-screen.patch
