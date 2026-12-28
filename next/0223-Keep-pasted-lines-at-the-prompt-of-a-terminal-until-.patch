@@ -1,0 +1,166 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Brett Gilio <194427610+collide2954@users.noreply.github.com>
+Date: Mon, 28 Dec 2026 19:01:39 +0000
+Subject: [PATCH 223/229] Keep pasted lines at the prompt of a terminal until
+ Enter
+
+
+diff --git a/doc/emacs/misc.texi b/doc/emacs/misc.texi
+index 1fcb3db..da0698d 100644
+--- a/doc/emacs/misc.texi
++++ b/doc/emacs/misc.texi
+@@ -1459,6 +1459,12 @@ Emacs inside an Emacs Term window.)  It also handles the sequences of
+ such as those for the alternate screen and for line drawing.  In char
+ mode, a program can hide the cursor or change its shape.
+ 
++  To paste text in char mode, type @kbd{S-@key{insert}}, click the
++middle mouse button, or choose @samp{Paste} in the @samp{Edit} menu.  If
++you paste several lines into a shell that supports it, such as Bash, the
++lines wait at the prompt until you type @key{RET}.  Control characters
++in the text are left out, so that they can't start a command.
++
+   The @code{term} face specifies the default appearance of text
+ in the terminal emulator (the default is the same appearance as the
+ @code{default} face).  When terminal control codes are used to change
+diff --git a/lisp/term.el b/lisp/term.el
+index 77ab0df..6b79ea0 100644
+--- a/lisp/term.el
++++ b/lisp/term.el
+@@ -381,6 +381,9 @@ are not allowed.")
+ The alternate screen has a saved cursor of its own.")
+ (defvar-local term--origin-mode nil
+   "Non-nil if programs count the lines from the top of the scroll region.")
++(defvar-local term--bracketed-paste nil
++  "Non-nil if the program wants to know which text the user pastes.")
++
+ (defvar-local term--cursor-hidden nil
+   "Non-nil if the program hides the cursor.")
+ 
+@@ -1024,6 +1027,9 @@ A character stands for \"\\e[1;MODIFIERS CHARACTER\", and a string for
+     (define-key map [S-prior] 'scroll-down)
+     (define-key map [S-next] 'scroll-up)
+     (define-key map [S-insert] 'term-paste)
++    ;; The key C-y goes to the program, so these are for the menus.
++    (define-key map [remap yank] #'term-paste)
++    (define-key map [remap clipboard-yank] #'term-paste)
+     (define-key map [prior] 'term-send-prior)
+     (define-key map [next] 'term-send-next)
+     ;; `pixel-scroll-precision-mode' has these on the same two keys.
+@@ -1480,6 +1486,20 @@ Entry to this mode runs the hooks on `term-mode-hook'."
+ 	 (format "\e%c"
+ 		 (event-convert-list (append mods (list base)))))))))
+ 
++(defun term--send-paste (text)
++  "Send TEXT, which the user pastes, to the program.
++If the program asked for it, mark TEXT as pasted.  A shell then waits
++with it at the prompt, and doesn't run each line at once."
++  ;; A control character in TEXT could end the paste early, or stop a
++  ;; program.  Enter sends a carriage return, and so does a paste.
++  (let ((text (replace-regexp-in-string
++               "[\x00-\x08\x0b\x0c\x0e-\x1f\x7f\u0080-\u009f]" ""
++               (string-replace
++                "\n" "\r" (string-replace
++                           "\r\n" "\n" (substring-no-properties text))))))
++    (term-send-raw-string
++     (if term--bracketed-paste (concat "\e[200~" text "\e[201~") text))))
++
+ (defun term-mouse-paste (click)
+   "Insert the primary selection at the position clicked on."
+   (interactive "e")
+@@ -1492,12 +1512,12 @@ Entry to this mode runs the hooks on `term-mode-hook'."
+   ;; `term-mouse-paste' each sending different text). (bug#58608).
+   ;; FIXME: Why does this command change point at all?
+   (let ((select-active-regions nil))
+-    (term-send-raw-string (gui-get-primary-selection))))
++    (term--send-paste (gui-get-primary-selection))))
+ 
+ (defun term-paste ()
+   "Insert the last stretch of killed text at point."
+   (interactive)
+-   (term-send-raw-string (current-kill 0)))
++  (term--send-paste (current-kill 0)))
+ 
+ (defun term--xterm-paste (event)
+   "Insert the text pasted in an XTerm bracketed paste operation."
+@@ -1507,7 +1527,7 @@ Entry to this mode runs the hooks on `term-mode-hook'."
+   (let ((str (nth 1 event)))
+     (unless (stringp str)
+       (error "term--xterm-paste provided event does not contain paste text"))
+-    (term-send-raw-string str)))
++    (term--send-paste str)))
+ 
+ (declare-function xterm--pasted-text "term/xterm" ())
+ 
+@@ -3311,6 +3331,7 @@ Both halves become spaces, so that text can go in at the cursor."
+         term--origin-mode nil
+         term--charsets nil
+         term-saved-cursor nil
++        term--bracketed-paste nil
+         term--cursor-hidden nil
+         term--cursor-shape nil)
+   (term--update-cursor))
+@@ -3830,6 +3851,7 @@ option is enabled.  See `term-set-goto-process-mark'."
+   (setq term--origin-mode nil)
+   (setq term--charsets nil)
+   (setq term-saved-cursor nil)
++  (setq term--bracketed-paste nil)
+   (setq term--cursor-hidden nil)
+   (setq term--cursor-shape nil)
+   (term--update-cursor))
+@@ -4039,6 +4061,7 @@ MODE is a string, a number with a \"?\" before it for a private mode."
+                     ("?6" term--origin-mode)
+                     ("?7" term-auto-margins)
+                     ("?25" (not term--cursor-hidden))
++                    ("?2004" term--bracketed-paste)
+                     ((or "?47" "?1047" "?1049")
+                      (term-using-alternate-sub-buffer))
+                     (_ 'unknown))
+@@ -4097,7 +4120,9 @@ If PRIVATE is non-nil, MODE is one of the private modes of DEC and xterm."
+            (term--save-cursor)
+            (term-switch-to-alternate-sub-buffer t t)
+            (term-erase-in-display 2))
+-       (term-switch-to-alternate-sub-buffer nil 'saved)))))
++       (term-switch-to-alternate-sub-buffer nil 'saved)))
++    ((and 2004 (guard private)) ;; (terminfo: BE, BD)
++     (setq term--bracketed-paste on))))
+ 
+ (defun term-handle-ansi-escape (proc params char &optional private)
+   ;; After a sequence that moves the cursor, also if it is in its place
+diff --git a/test/misc/test-terminal.el b/test/misc/test-terminal.el
+index 8e16ebc..cc3e45a 100644
+--- a/test/misc/test-terminal.el
++++ b/test/misc/test-terminal.el
+@@ -466,6 +466,33 @@ says what the rest of the line looks like."
+   (should (eq (lookup-key term-raw-map [S-insert]) 'term-paste))
+   (should-not (lookup-key term-raw-map [C-tab])))
+ 
++(ert-deftest test-terminal-paste ()
++  "Pasted lines don't run at once if the program knows about pastes."
++  (pcase-dolist
++      (`(,output ,text ,sent)
++       '(("" "one" "one")
++         ("" "one\ntwo\n" "one\rtwo\r")
++         ("" "one\r\ntwo" "one\rtwo")
++         ("\e[?2004h" "one\ntwo\n" "\e[200~one\rtwo\r\e[201~")
++         ("\e[?2004h\e[?2004l" "one" "one")
++         ("\e[?2004h\ec" "one" "one")
++         ;; Text can't end the paste and start a command.
++         ("\e[?2004h" "a\e[201~\nrm\C-c\C-d\u009bx" "\e[200~a[201~\rrmx\e[201~")
++         ("" "tab\there \C-u\C-?é漢" "tab\there é漢")))
++    (ert-info ((prin1-to-string (list output text)) :prefix "Paste: ")
++      (test-terminal--run
++       output
++       (lambda ()
++         (let ((kill-ring (list (propertize text 'face 'bold)))
++               (kill-ring-yank-pointer nil)
++               (interprogram-paste-function nil))
++           (setq kill-ring-yank-pointer kill-ring)
++           (term-paste))))
++      (should (equal test-terminal--sent sent))))
++  (test-terminal--run "\e[?2004h\e[?2004$p" #'ignore)
++  (should (equal test-terminal--sent "\e[?2004;1$y"))
++  (should (eq (lookup-key term-raw-map [remap yank]) 'term-paste)))
++
+ (provide 'test-terminal)
+ 
+ ;;; test-terminal.el ends here

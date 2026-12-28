@@ -1,0 +1,92 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Brett Gilio <194427610+collide2954@users.noreply.github.com>
+Date: Mon, 28 Dec 2026 19:51:58 +0000
+Subject: [PATCH 229/229] Don't wrap the lines of full-screen programs in a
+ terminal
+
+When the font has no glyph for a character, such as the dots that btop
+draws, Emacs takes one from another font, which can be wider than the
+column.  The line then wrapped, and all lines below it moved down.
+
+* lisp/term.el (term--saved-line-display): New variable.
+(term--cut-long-lines): New function.
+(term-switch-to-alternate-sub-buffer, term-reset-terminal): Use it.
+* test/misc/test-terminal.el (test-terminal-long-lines): New test.
+
+diff --git a/lisp/term.el b/lisp/term.el
+index 5d74580..3e20aee 100644
+--- a/lisp/term.el
++++ b/lisp/term.el
+@@ -379,6 +379,9 @@ are not allowed.")
+ (defvar-local term--other-saved-cursor nil
+   "What `term-saved-cursor' was on the screen that isn't in use.
+ The alternate screen has a saved cursor of its own.")
++(defvar-local term--saved-line-display nil
++  "How the buffer showed long lines before the alternate screen, or nil.
++This is a list of values for `truncate-lines' and `auto-hscroll-mode'.")
+ (defvar-local term--origin-mode nil
+   "Non-nil if programs count the lines from the top of the scroll region.")
+ (defvar-local term--bracketed-paste nil
+@@ -3855,6 +3858,7 @@ option is enabled.  See `term-set-goto-process-mark'."
+   (erase-buffer)
+   (term-ansi-reset)
+   (when (term-using-alternate-sub-buffer)
++    (term--cut-long-lines nil)
+     (set-marker term-saved-home-marker nil)
+     (setq term-saved-home-marker nil))
+   (setq term-current-row 0)
+@@ -4297,6 +4301,23 @@ The top-most line is line 0."
+   (term-move-columns (- (term-current-column)))
+   (term-goto 0 0))
+ 
++(defun term--cut-long-lines (cut)
++  "Cut lines at the edge of the window if CUT, otherwise show them as before.
++Emacs can draw a character wider than its column, when the font has no
++glyph for it.  The line of a full-screen program would then wrap and move
++all lines below it."
++  (cond
++   ((not cut)
++    (when term--saved-line-display
++      (pcase-setq `(,truncate-lines ,auto-hscroll-mode)
++                  term--saved-line-display)
++      (setq term--saved-line-display nil)))
++   ;; With that option, long lines count on the display to wrap them.
++   ((not (or term-suppress-hard-newline term--saved-line-display))
++    (setq term--saved-line-display (list truncate-lines auto-hscroll-mode))
++    (setq-local truncate-lines t
++                auto-hscroll-mode nil))))
++
+ (defun term-switch-to-alternate-sub-buffer (set &optional keep-cursor)
+   "Switch to the alternate screen if SET is non-nil, otherwise back.
+ If KEEP-CURSOR is t, the cursor stays in its row and column, and if it is
+@@ -4307,6 +4328,7 @@ the start of the alternate screen, or below the text of the main screen."
+   ;; Emacs) that emit the ti termcap string twice, for unknown reason.
+   (term-handle-deferred-scroll)
+   (when (eq set (not (term-using-alternate-sub-buffer)))
++    (term--cut-long-lines set)
+     (when keep-cursor
+       (cl-rotatef term-saved-cursor term--other-saved-cursor)
+       (when (eq keep-cursor t)
+diff --git a/test/misc/test-terminal.el b/test/misc/test-terminal.el
+index 346dfa6..15febdd 100644
+--- a/test/misc/test-terminal.el
++++ b/test/misc/test-terminal.el
+@@ -660,6 +660,18 @@ says what the rest of the line looks like."
+                          (concat (make-string 38 ?─) "│ \né"))))
+       (delete-process process))))
+ 
++(ert-deftest test-terminal-long-lines ()
++  "The lines of full-screen programs don't wrap, whatever their font."
++  (let ((display (lambda () (list truncate-lines auto-hscroll-mode)))
++        (before (list truncate-lines auto-hscroll-mode)))
++    (should (equal (test-terminal--run "$ one" display) before))
++    (should (equal (test-terminal--run "\e[?1049h" display) '(t nil)))
++    (should (equal (test-terminal--run "\e[?1049h\e[?1049h\e[?1049l" display)
++                   before))
++    (should (equal (test-terminal--run "\e[?1049h\ec" display) before))
++    (let ((term-suppress-hard-newline t))
++      (should (equal (test-terminal--run "\e[?1049h" display) before)))))
++
+ (provide 'test-terminal)
+ 
+ ;;; test-terminal.el ends here

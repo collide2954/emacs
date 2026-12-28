@@ -1,0 +1,146 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Brett Gilio <194427610+collide2954@users.noreply.github.com>
+Date: Mon, 28 Dec 2026 18:35:40 +0000
+Subject: [PATCH 216/229] Skip the unknown control sequences of a terminal
+ whole
+
+
+diff --git a/lisp/term.el b/lisp/term.el
+index bfb2e01..26061a9 100644
+--- a/lisp/term.el
++++ b/lisp/term.el
+@@ -3105,17 +3105,22 @@ Both halves become spaces, so that text can go in at the cursor."
+    ;; some Emacs specific control sequences, implemented by
+    ;; `term-command-hook',
+    "\032[^\n]+\n\\|"
+-   ;; a C1 escape coded character (see [ECMA-48] section 5.3 "Elements
+-   ;; of the C1 set"),
+-   "\e\\(?:[DM78c]\\|"
+    ;; another Emacs specific control sequence,
+-   "AnSiT[^\n]+\n\\|"
++   "\e\\(?:AnSiT[^\n]+\n\\|"
+    ;; OSC (See [ECMA-48] section 8.3.89 "Operation System Command".)
+    ;; The spec only allows 0x08-0x0d 0x20-7e, but this regexp also
+    ;; allows non-ascii (UTF-8) characters.
+    "\\][^\x00-\x07\x0e-\x1f\x7f]*\\(?:\a\\|\e\\\\\\)?\\|"
+-   ;; or an escape sequence (section 5.4 "Control Sequences"),
+-   "\\[\\([\x30-\x3F]*\\)[\x20-\x2F]*[\x40-\x7E]\\)\\)")
++   ;; other strings up to a string terminator, such as DCS and APC,
++   "[PX^_][^\e]*\\(?:\e\\\\\\)?\\|"
++   ;; an escape sequence (section 5.4 "Control Sequences"),
++   "\\[\\([\x30-\x3F]*\\)[\x20-\x2F]*[\x40-\x7E]\\|"
++   ;; an escape with intermediate bytes, such as the choice of a
++   ;; character set (see [ECMA-35] section 13.2),
++   "[\x20-\x2F]+[\x30-\x7E]\\|"
++   ;; or an escape with one other character (see [ECMA-48] section 5.3
++   ;; "Elements of the C1 set").  An A could start "AnSiT".
++   "[0-@B-OQ-WYZ\\`-~]\\)\\)")
+   "Regexp matching control sequences handled by term.el.")
+ 
+ (defconst term-control-seq-prefix-regexp
+@@ -3124,6 +3129,15 @@ Both halves become spaces, so that text can go in at the cursor."
+ (defconst term--osc-max-bytes (* 32 1024 1024)
+   "Limit the length of OSC sequences to keep in memory.")
+ 
++(defun term--string-goes-on-p (str start end)
++  "Return non-nil if the rest of a control string is still to come.
++It is in STR from START to END, without a terminator.  The output so far
++can also end in the middle of the terminator."
++  (and (< (- end start) term--osc-max-bytes)
++       (or (>= end (length str))
++           (and (= end (1- (length str)))
++                (eq (aref str end) ?\e)))))
++
+ (defun term-emulate-terminal (proc str)
+   (when (buffer-live-p (process-buffer proc))
+     (with-current-buffer (process-buffer proc)
+@@ -3168,7 +3182,8 @@ Both halves become spaces, so that text can go in at the cursor."
+               (setq term-terminal-undecoded-bytes nil))
+ 
+             (while (< i str-length)
+-              (setq funny (string-match term-control-seq-regexp str i))
++              (setq funny (let ((case-fold-search nil))
++                            (string-match term-control-seq-regexp str i)))
+               (let ((ctl-params (and funny (match-string 1 str)))
+                     (ctl-params-end (and funny (match-end 1)))
+                     (ctl-end (if funny (match-end 0)
+@@ -3317,7 +3332,9 @@ Both halves become spaces, so that text can go in at the cursor."
+                       ;; We only handle control sequences with a single
+                       ;; "Final" byte (see [ECMA-48] section 5.4).
+                       (when (eq ctl-params-end (1- ctl-end))
+-                        (let* ((private (string-prefix-p "?" ctl-params))
++                        (let* ((private
++                                (and (string-match-p "\\`[<-?]" ctl-params)
++                                     (aref ctl-params 0)))
+                                (ctl-params
+                                 (if private (substring ctl-params 1) ctl-params)))
+                           (term-handle-ansi-escape
+@@ -3350,13 +3367,20 @@ Both halves become spaces, so that text can go in at the cursor."
+                                   (substring seq-str text-start end-mark)
+                                   locale-coding-system t)))))
+                           (when (and (not end-mark)
+-                                     (>= ctl-end str-length)
+-                                     (< (- ctl-end i) term--osc-max-bytes))
++                                     (term--string-goes-on-p str i ctl-end))
+                             ;; Continue ignoring until the end marker.
+                             (setq term-terminal-undecoded-bytes
+-                                  (substring str i)))))
++                                  (substring str i)
++                                  ctl-end str-length))))
+                       ;; Consume everything
+                       (setq i ctl-end))
++                     ((or ?P ?X ?^ ?_)
++                      ;; Another string, which means nothing here.  Skip
++                      ;; it, also if its end is still to come.
++                      (when (and (not (eq (aref str (1- ctl-end)) ?\\))
++                                 (term--string-goes-on-p str i ctl-end))
++                        (setq term-terminal-undecoded-bytes (substring str i)
++                              ctl-end str-length)))
+                      (?D ;; Scroll forward (apparently not documented in
+                       ;; [ECMA-48], [ctlseqs] mentions it as C1
+                       ;; character "Index" though).
+@@ -3715,7 +3739,7 @@ color is unset in the terminal state."
+ 
+ (defun term-handle-ansi-escape (proc params char &optional private)
+   (cond
+-   ((and private (not (memq char '(?h ?l))))
++   ((and private (not (and (eq private ??) (memq char '(?h ?l)))))
+     ;; Recognize private capabilities only for mode entry and exit
+     nil)
+    ((or (eq char ?H)  ;; cursor motion (terminfo: cup,home)
+diff --git a/test/misc/test-terminal.el b/test/misc/test-terminal.el
+index 2aeaac7..b798c22 100644
+--- a/test/misc/test-terminal.el
++++ b/test/misc/test-terminal.el
+@@ -127,6 +127,31 @@ and empty lines at the end of the screen don't count."
+                   (concat test-terminal--lines "\e[2;3H\e[2Mz"))
+                  '(1 1 "one" "zour"))))
+ 
++(ert-deftest test-terminal-unknown-sequences ()
++  "The terminal skips the control sequences that it doesn't know."
++  (dolist (sequence '("\e=" "\e>" "\e(B" "\e)B" "\e%G" "\e F" "\e[!p" "\e[5 q"
++                      "\e[>1u" "\e[=1;1u" "\e[<u" "\e[>4;2m" "\e[>4m" "\e[?4m"
++                      "\eP+q544e\e\\" "\e_Gi=1;AAAA\e\\" "\e^message\e\\"
++                      "\eXstring\e\\" "\eP1;2|two\r\nlines\e\\"))
++    (ert-info ((format "%S" sequence) :prefix "Sequence: ")
++      (should (equal (test-terminal--screen (concat "a" sequence "ok"))
++                     '(3 0 "aok")))
++      ;; The same, with one byte at a time.
++      (should (equal (test-terminal--screen
++                      (mapcar #'string (concat "a" sequence "ok")))
++                     '(3 0 "aok"))))))
++
++(ert-deftest test-terminal-strings-in-parts ()
++  "A title or a link can arrive in parts."
++  (let ((titles nil))
++    (cl-letf ((term-osc-handlers
++               `(("2" . ,(lambda (_code text) (push text titles))))))
++      (should (equal (test-terminal--screen '("a\e]2;a ti" "tle\e" "\\ok"))
++                     '(3 0 "aok")))
++      (should (equal (test-terminal--screen '("a\e]2;other\e\\" "ok"))
++                     '(3 0 "aok"))))
++    (should (equal titles '("other" "a title")))))
++
+ (provide 'test-terminal)
+ 
+ ;;; test-terminal.el ends here

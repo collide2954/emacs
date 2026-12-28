@@ -1,0 +1,79 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Brett Gilio <194427610+collide2954@users.noreply.github.com>
+Date: Mon, 28 Dec 2026 19:28:40 +0000
+Subject: [PATCH 225/229] Count the lines of a terminal without asking the
+ display
+
+Term used vertical-motion for a terminal in a window.  That asks the
+display engine, which took a third to a half of the time for the output
+of a program.  It also counts the lines of the window, which are other
+lines when the window is narrower than the terminal.
+
+* lisp/term.el (term-mode, term-emulate-terminal): Always use
+term-buffer-vertical-motion, which counts by columns.
+* test/misc/test-terminal.el (test-terminal-in-narrow-window): New test.
+
+diff --git a/lisp/term.el b/lisp/term.el
+index 74610c9..2ad473f 100644
+--- a/lisp/term.el
++++ b/lisp/term.el
+@@ -1318,7 +1318,7 @@ Entry to this mode runs the hooks on `term-mode-hook'."
+   (make-local-variable 'term-scroll-to-bottom-on-output)
+   (make-local-variable 'term-scroll-show-maximum-output)
+   (make-local-variable 'term-ptyp)
+-  (setq-local term-vertical-motion 'vertical-motion)
++  (setq-local term-vertical-motion 'term-buffer-vertical-motion)
+   (setq-local term-pending-delete-marker (make-marker))
+   (make-local-variable 'term-current-face)
+   (term-ansi-reset)
+@@ -2975,7 +2975,9 @@ See `term-prompt-regexp'."
+ (defun term-horizontal-column ()
+   (- (term-current-column) (term-start-line-column)))
+ 
+-;; Calls either vertical-motion or term-buffer-vertical-motion
++;; Calls term-buffer-vertical-motion.  Not vertical-motion: that asks the
++;; display engine, which is slow, and which counts the lines of a window
++;; that can have another width than the terminal.
+ (defmacro term-vertical-motion (count)
+   (list 'funcall 'term-vertical-motion count))
+ 
+@@ -3383,10 +3385,6 @@ can also end in the middle of the terminator."
+ 	  (when (/= (point) (process-mark proc))
+ 	    (setq save-point (point-marker)))
+ 
+-          (setf term-vertical-motion
+-                (if (eq (window-buffer) (current-buffer))
+-                    'vertical-motion
+-                  'term-buffer-vertical-motion))
+           (setq save-marker (copy-marker (process-mark proc)))
+ 	  (goto-char (process-mark proc))
+ 
+diff --git a/test/misc/test-terminal.el b/test/misc/test-terminal.el
+index 1742ad0..3b7d935 100644
+--- a/test/misc/test-terminal.el
++++ b/test/misc/test-terminal.el
+@@ -590,6 +590,24 @@ says what the rest of the line looks like."
+     (dolist (name '("civis" "BE"))
+       (should (alist-get name names nil nil #'equal)))))
+ 
++(ert-deftest test-terminal-in-narrow-window ()
++  "The width of the window doesn't change where the output goes."
++  (let ((line (make-string 38 ?a))
++        (truncate-partial-width-windows nil))
++    (should
++     (equal (test-terminal--run
++             nil
++             (lambda ()
++               (save-window-excursion
++                 (delete-other-windows)
++                 (split-window nil 20 t)
++                 (set-window-buffer nil (current-buffer))
++                 (let ((process (get-buffer-process (current-buffer))))
++                   (term-emulate-terminal process (concat line "\r\nb"))
++                   (term-emulate-terminal process "\e[A\rX\r\n\nc")))
++               (buffer-substring-no-properties term-home-marker (point-max))))
++            (concat "X" (substring line 1) "\nb\nc")))))
++
+ (provide 'test-terminal)
+ 
+ ;;; test-terminal.el ends here

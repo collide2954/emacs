@@ -1,0 +1,172 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Brett Gilio <194427610+collide2954@users.noreply.github.com>
+Date: Mon, 28 Dec 2026 19:37:45 +0000
+Subject: [PATCH 227/229] Keep accents and wide characters whole when the
+ cursor of a terminal moves
+
+After the cursor moved, new text went in between the last character and
+its accent, and the accent got lost.  After a wide character in the last
+two columns the cursor counted as one column further than in xterm, and
+the start of that line could not be found.
+
+* lisp/term.el (term--line-in-buffer-line): New function.
+(term-buffer-vertical-motion): Use it, so that the end of a full line
+belongs to that line.
+(term-move-to-column): Move over the accents.
+(term-move-columns): Count from the last column at most.
+(term-emulate-terminal): Go to the last column by its number.  Don't wrap
+after a reverse linefeed.  Keep the accent of the last character in insert
+mode.
+(term-erase-in-line, term-erase-in-display): Erase both halves of a wide
+character.
+* test/misc/test-terminal.el (test-terminal-accents-stay)
+(test-terminal-wide-character-at-the-edge): New tests.
+
+diff --git a/lisp/term.el b/lisp/term.el
+index 921ea9b..c036e2a 100644
+--- a/lisp/term.el
++++ b/lisp/term.el
+@@ -2984,13 +2984,19 @@ See `term-prompt-regexp'."
+ ; An emulation of vertical-motion that is independent of having a window.
+ ; Instead, it uses the term-width variable as the logical window width.
+ 
++(defun term--line-in-buffer-line ()
++  "Return which screen line of its buffer line the cursor is on, from 0.
++At the end of a full line, the cursor is still on that line."
++  (let ((column (current-column)))
++    (/ (if (and (> column 0) (eolp)) (1- column) column) term-width)))
++
+ (defun term-buffer-vertical-motion (count)
+   (cond ((= count 0)
+-	 (move-to-column (* term-width (/ (current-column) term-width)))
++	 (move-to-column (* term-width (term--line-in-buffer-line)))
+ 	 0)
+ 	((> count 0)
+ 	 (let ((H)
+-	       (todo (+ count (/ (current-column) term-width))))
++	       (todo (+ count (term--line-in-buffer-line))))
+ 	   (end-of-line)
+ 	   ;; The loop iterates over buffer lines;
+ 	   ;; H is the number of screen lines in the current line, i.e.
+@@ -3054,12 +3060,19 @@ If they are erased text with a background color, the newline has it."
+     ;; to default.
+     (when (> (point) line-end-position)
+       (put-text-property line-end-position (point) 'font-lock-face
+-                         (term--face-after-line)))))
++                         (term--face-after-line))))
++  ;; Accents belong to the character before the cursor.
++  (unless (bolp)
++    (while (and (not (eolp)) (zerop (char-width (following-char))))
++      (forward-char))))
+ 
+ ;; Move DELTA column right (or left if delta < 0 limiting at column 0).
+ (defun term-move-columns (delta)
+-  (term-move-to-column
+-   (max 0 (+ (term-current-column) delta))))
++  ;; After a wide character in the last two columns, point is one column
++  ;; after the last one, but the cursor is on the last one.
++  (let ((last (+ (term-start-line-column) term-width -1)))
++    (term-move-to-column
++     (max 0 (+ (min (term-current-column) last) delta)))))
+ 
+ ;; A terminal counts the columns of each character on its own.  So these
+ ;; functions add up the widths of the characters, and don't use
+@@ -3495,7 +3508,7 @@ can also end in the middle of the terminator."
+                                 (add-text-properties (1- (point)) (point)
+                                                      '(term-line-wrap t rear-nonsticky t))
+                                 (setq old-column 0))
+-                            (term-move-columns -1)
++                            (term-move-to-column (1- term-width))
+                             (setf old-column (term-current-column))))))
+                     (insert decoded-substring)
+                     (setq term-current-column (current-column)
+@@ -3511,8 +3524,11 @@ can also end in the middle of the terminator."
+                         (end-of-line)
+                         (when (> (current-column) term-width)
+                           (move-to-column term-width)
+-                          (when (> (current-column) term-width)
+-                            (backward-char))
++                          (if (> (current-column) term-width)
++                              (backward-char)
++                            (while (and (not (eolp))
++                                        (zerop (char-width (following-char))))
++                              (forward-char)))
+                           (delete-region (point) (line-end-position)))
+                         (goto-char pos))))
+                   ;; If the last char was written in last column and auto-margins is enabled,
+@@ -3521,7 +3537,7 @@ can also end in the middle of the terminator."
+                   ;; If auto-margins is disabled, the cursor stays at the last column
+                   ;; and further output is discarded until a cursor movement occurs.
+                   (when (eq (term-current-column) term-width)
+-                    (term-move-columns -1)
++                    (term-move-to-column (1- term-width))
+                     ;; Only set line-wrapping if auto-margins is enabled
+                     (when term-auto-margins
+                       ;; We check after ctrl sequence handling if point
+@@ -3668,6 +3684,7 @@ can also end in the middle of the terminator."
+                         (term--fill-screen)))
+                      (?M ;; Scroll reversed (terminfo: ri, ECMA-48
+                       ;; "Reverse Linefeed").
++                      (setq term-do-line-wrapping nil)
+                       (term-handle-deferred-scroll)
+                       (cond ((= (term-current-row) term-scroll-start)
+                              ;; Scrolling the scroll region is needed.
+@@ -4645,6 +4662,7 @@ all pending output has been dealt with."))
+       (delete-region (point) saved-point)
+       (term--insert-erased ?\s cols)))
+   (when (not (eq kind 1)) ;; erase right of point
++    (term--split-wide-character)
+     (let ((saved-point (point))
+ 	  (wrapped (and (zerop (term-horizontal-column))
+ 			(not (zerop (term-current-column)))))
+@@ -4695,6 +4713,7 @@ above the screen; else erase from home to point-max."
+          (unless (term-using-alternate-sub-buffer)
+            (delete-region (point-min) term-home-marker)))
+         ((eq kind 0)
++         (term--split-wide-character)
+ 	 (let ((need-unwrap (bolp)))
+ 	   (delete-region (point) (point-max))
+ 	   (when need-unwrap (term-unwrap-line))
+diff --git a/test/misc/test-terminal.el b/test/misc/test-terminal.el
+index 3b7d935..542c896 100644
+--- a/test/misc/test-terminal.el
++++ b/test/misc/test-terminal.el
+@@ -608,6 +608,38 @@ says what the rest of the line looks like."
+                (buffer-substring-no-properties term-home-marker (point-max))))
+             (concat "X" (substring line 1) "\nb\nc")))))
+ 
++(ert-deftest test-terminal-accents-stay ()
++  "Accents belong to the character before the cursor."
++  (let ((e "e\u0301"))
++    (should (equal (test-terminal--screen (concat e "\e[4Aab"))
++                   `(3 0 ,(concat e "ab"))))
++    (should (equal (test-terminal--screen (concat e e e "\r\e[Cz"))
++                   `(2 0 ,(concat e "z" e))))
++    (should (equal (test-terminal--screen (concat e "b\r\e[C\e[Kz"))
++                   `(2 0 ,(concat e "z"))))
++    (should (equal (test-terminal--screen (concat e e "\r\e[C\e[Pz"))
++                   `(2 0 ,(concat e "z"))))
++    ;; In insert mode, at the last column
++    (should (equal (test-terminal--screen (concat "\e[4h\e[40Gx\e[40G" e))
++                   `(39 0 ,(concat (make-string 39 ?\s) e))))))
++
++(ert-deftest test-terminal-wide-character-at-the-edge ()
++  "After a wide character at the edge, the cursor is on the last column."
++  (let ((line (make-string 36 ?a)))
++    (should (equal (test-terminal--screen (concat line "漢字\bx"))
++                   `(39 0 ,(concat line "漢x"))))
++    (should (equal (test-terminal--screen (concat line "漢字\e[2Dx"))
++                   `(38 0 ,(concat line " x字"))))
++    (should (equal (test-terminal--screen (concat line "漢字x"))
++                   `(1 1 ,(concat line "漢字") "x"))))
++  (let ((line (concat (make-string 38 ?a) "漢")))
++    (should (equal (test-terminal--screen (concat line "\rabc"))
++                   `(3 0 ,(concat "abc" (substring line 3)))))
++    (should (equal (test-terminal--screen (concat line "\r\nb\e[A\e[M"))
++                   '(0 0 "b"))))
++  (should (equal (test-terminal--screen "ab漢\b\e[K") '(3 0 "ab")))
++  (should (equal (test-terminal--screen "ab漢\b\e[J") '(3 0 "ab"))))
++
+ (provide 'test-terminal)
+ 
+ ;;; test-terminal.el ends here

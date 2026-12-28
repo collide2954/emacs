@@ -1,0 +1,266 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Brett Gilio <194427610+collide2954@users.noreply.github.com>
+Date: Mon, 28 Dec 2026 18:42:22 +0000
+Subject: [PATCH 217/229] Keep the cursor of a terminal inside the screen
+
+
+diff --git a/lisp/term.el b/lisp/term.el
+index 26061a9..16f5ab6 100644
+--- a/lisp/term.el
++++ b/lisp/term.el
+@@ -3388,14 +3388,12 @@ can also end in the middle of the terminator."
+                       (term-down 1 t))
+                      (?M ;; Scroll reversed (terminfo: ri, ECMA-48
+                       ;; "Reverse Linefeed").
+-                      (if (or (< (term-current-row) term-scroll-start)
+-                              (>= (1- (term-current-row))
+-                                  term-scroll-start))
+-                          ;; Scrolling up will not move outside
+-                          ;; the scroll region.
+-                          (term-down -1)
+-                        ;; Scrolling the scroll region is needed.
+-                        (term-down -1 t)))
++                      (term-handle-deferred-scroll)
++                      (cond ((= (term-current-row) term-scroll-start)
++                             ;; Scrolling the scroll region is needed.
++                             (term-down -1 t))
++                            ((> (term-current-row) 0)
++                             (term-down -1))))
+                      (?7 ;; Save cursor (terminfo: sc, not in [ECMA-48],
+                       ;; [ctlseqs] has it as "DECSC").
+                       (term-handle-deferred-scroll)
+@@ -3738,6 +3736,12 @@ color is unset in the terminal state."
+ ;; i.e. we have previously seen Escape followed by ?[.
+ 
+ (defun term-handle-ansi-escape (proc params char &optional private)
++  ;; After a sequence that moves the cursor, also if it is in its place
++  ;; already, the next character goes where the cursor is.
++  (when (memq char '(?A ?B ?C ?D ?G ?H))
++    (setq term-do-line-wrapping nil))
++  (unless (eq char ?m)
++    (term-handle-deferred-scroll))
+   (cond
+    ((and private (not (and (eq private ??) (memq char '(?h ?l)))))
+     ;; Recognize private capabilities only for mode entry and exit
+@@ -3754,30 +3758,26 @@ color is unset in the terminal state."
+     (term-handle-deferred-scroll)
+     (let ((tcr (term-current-row))
+           (scroll-amount (car params)))
++      ;; Stop at the scroll start, unless the cursor is already above it.
+       (term-down
+-       (if (< (- tcr scroll-amount) term-scroll-start)
+-	   ;; If the amount to move is before scroll start, move
+-	   ;; to scroll start.
+-	   (- term-scroll-start tcr)
+-         (if (>= scroll-amount tcr)
+-	     (- tcr)
+-           (- (max 1 scroll-amount))))
++       (- (min (max 1 scroll-amount)
++               (- tcr (if (< tcr term-scroll-start) 0 term-scroll-start))))
+        t)))
+    ;; \E[B - cursor down (terminfo: cud)
+    ((eq char ?B)
+     (let ((tcr (term-current-row))
+           (scroll-amount (car params)))
+-      (unless (>= tcr term-scroll-end)
+-	(term-down
+-         (min (- term-scroll-end tcr) (max 1 scroll-amount))
+-         t))))
++      ;; Stop at the scroll end, unless the cursor is already below it.
++      (term-down
++       (min (max 1 scroll-amount)
++            (- (if (> tcr term-scroll-end) (term--last-line) term-scroll-end)
++               tcr))
++       t)))
+    ;; \E[C - cursor right (terminfo: cuf, cuf1)
+    ((eq char ?C)
+     (term-move-columns
+-     (max 1
+-          (if (>= (+ (car params) (term-current-column)) term-width)
+-	      (- term-width (term-current-column)  1)
+-            (car params)))))
++     (min (max 1 (car params))
++          (- term-width (term-horizontal-column) 1))))
+    ;; \E[D - cursor left (terminfo: cub)
+    ((eq char ?D)
+     (term-move-columns (- (max 1 (car params)))))
+@@ -4102,8 +4102,18 @@ all pending output has been dealt with."))
+ 
+ ;; Make sure there are DOWN blank lines below the current one.
+ ;; Return 0 if we're unable (because of PAGER handling), else return DOWN.
++;; Outside the scroll region, nothing scrolls.  Then return how many lines
++;; there are up to the edge of the screen, if that is less than DOWN.
+ 
+ (defun term-handle-scroll (down)
++  (let ((row (term-current-row)))
++    (cond ((and (> down 0) (< term-scroll-end row term-height))
++           (min down (- (term--last-line) row)))
++          ((and (< down 0) (< row term-scroll-start))
++           (max down (- row)))
++          (t (term--handle-scroll down)))))
++
++(defun term--handle-scroll (down)
+   (let ((scroll-needed
+ 	 (- (+ (term-current-row) down)
+ 	    (if (< down 0) term-scroll-start term-scroll-end))))
+@@ -4113,18 +4123,21 @@ all pending output has been dealt with."))
+ 	(goto-char term-home-marker)
+ 	(cond (term-scroll-with-delete
+ 	       (if (< down 0)
+-		   (progn
+-		     ;; Delete scroll-needed lines at term-scroll-end,
+-		     ;; then insert scroll-needed lines.
+-		     (term-vertical-motion term-scroll-end)
+-		     (end-of-line)
+-		     (setq save-top (point))
+-		     (term-vertical-motion scroll-needed)
+-		     (end-of-line)
+-		     (delete-region save-top (point))
+-		     (goto-char save-point)
+-		     (setq down (- scroll-needed down))
+-		     (term-vertical-motion down))
++		   (let ((first (+ term-scroll-end scroll-needed 1)))
++		     ;; Delete scroll-needed lines at term-scroll-end, if
++		     ;; the buffer has that many, then insert scroll-needed
++		     ;; lines at term-scroll-start.  The cursor ends there.
++		     (when (and (> first 0)
++				(= (term-vertical-motion first) first))
++		       (setq save-top (1- (point)))
++		       (term-vertical-motion (- -1 scroll-needed))
++		       (end-of-line)
++		       (delete-region save-top (point)))
++		     (goto-char term-home-marker)
++		     (term-vertical-motion term-scroll-start)
++		     (set-marker save-point (point))
++		     (term-adjust-current-row-cache (- down scroll-needed))
++		     (setq down 0))
+ 		 ;; Delete scroll-needed lines at term-scroll-start.
+ 		 (term-vertical-motion term-scroll-start)
+ 		 (setq save-top (point))
+@@ -4165,6 +4178,7 @@ all pending output has been dealt with."))
+ 	  (t
+ 	   (when (= (term-current-row) 0)
+ 	     ;; Insert lines if at the beginning.
++             (term-vertical-motion 0)
+ 	     (save-excursion (term-insert-char ?\n (- down)))
+ 	     (save-excursion
+ 	       (let (p)
+@@ -4268,9 +4282,11 @@ if KIND is 1, erase from home to point; else erase from home to point-max."
+ ;; at the end of this screen line to make room.
+ 
+ (defun term-insert-spaces (count)
++  (term--split-wide-character)
++  (setq count (min count (- term-width (term-horizontal-column))))
+   (let ((save-point (point)) (save-eol) (pnt-at-eol))
+     (term-vertical-motion 1)
+-    (when (bolp)
++    (when (and (bolp) (> (point) save-point))
+       (backward-char))
+     (setq save-eol (point)
+           pnt-at-eol (line-end-position))
+@@ -4292,6 +4308,10 @@ if KIND is 1, erase from home to point; else erase from home to point-max."
+   (setq term-current-column (term-start-line-column)))
+ 
+ (defun term-delete-lines (lines)
++  (when (<= term-scroll-start (term-current-row) term-scroll-end)
++    (term--delete-lines lines)))
++
++(defun term--delete-lines (lines)
+   (term--start-of-line)
+   (let ((start (point))
+ 	(save-current-column term-current-column)
+@@ -4313,6 +4333,10 @@ if KIND is 1, erase from home to point; else erase from home to point-max."
+     (goto-char start)))
+ 
+ (defun term-insert-lines (lines)
++  (when (<= term-scroll-start (term-current-row) term-scroll-end)
++    (term--insert-lines lines)))
++
++(defun term--insert-lines (lines)
+   (term--start-of-line)
+   (let ((start (point))
+ 	(start-deleted)
+@@ -4323,16 +4347,10 @@ if KIND is 1, erase from home to point; else erase from home to point-max."
+     ;; The `term-scroll-end' line is part of the scrolling region, so
+     ;; we need to go one line past it in order to ensure correct
+     ;; scrolling.
+-    (if (< save-current-row term-scroll-start)
+-	;; If point is before scroll start,
+-	(progn
+-	  (setq lines (- lines (- term-scroll-start save-current-row)))
+-	  (term-down (- term-scroll-start save-current-row))
+-	  (setq start (point)))
+-      ;; The number of inserted lines shouldn't exceed the scroll region end.
+-      (when (> (+ save-current-row lines) (1+ term-scroll-end))
+-	(setq lines (- lines (- (+ save-current-row lines)(1+ term-scroll-end)))))
+-      (term-down (- (1+ term-scroll-end) save-current-row lines)))
++    ;; The number of inserted lines shouldn't exceed the scroll region end.
++    (when (> (+ save-current-row lines) (1+ term-scroll-end))
++      (setq lines (- lines (- (+ save-current-row lines)(1+ term-scroll-end)))))
++    (term-down (- (1+ term-scroll-end) save-current-row lines))
+     (setq start-deleted (point))
+     (term-down lines)
+     (delete-region start-deleted (point))
+diff --git a/test/misc/test-terminal.el b/test/misc/test-terminal.el
+index b798c22..8e0f8f3 100644
+--- a/test/misc/test-terminal.el
++++ b/test/misc/test-terminal.el
+@@ -152,6 +152,58 @@ and empty lines at the end of the screen don't count."
+                      '(3 0 "aok"))))
+     (should (equal titles '("other" "a title")))))
+ 
++(ert-deftest test-terminal-cursor-at-the-edges ()
++  "The cursor stops at the edges of the screen and of the scroll region."
++  (should (equal (test-terminal--screen (concat (make-string 40 ?a) "\e[3Cb"))
++                 `(39 0 ,(concat (make-string 39 ?a) "b"))))
++  ;; Lines 4 to 6 scroll.
++  (should (equal (test-terminal--screen "\e[4;6r\e[2;1H\e[9Aa") '(1 0 "a")))
++  (should (equal (test-terminal--screen "\e[4;6r\e[5;1H\e[9Aa")
++                 '(1 3 "" "" "" "a")))
++  (should (equal (test-terminal--screen "\e[4;6r\e[5;1H\e[9Ba")
++                 '(1 5 "" "" "" "" "" "a")))
++  (should (equal (test-terminal--screen "\e[4;6r\e[8;1H\e[9Ba")
++                 '(1 9 "" "" "" "" "" "" "" "" "" "a")))
++  ;; New lines outside of the scroll region don't scroll it.
++  (should (equal (test-terminal--screen
++                  "one\r\ntwo\r\nthree\e[1;2r\e[9;1H\n\n\nend")
++                 '(3 9 "one" "two" "three" "" "" "" "" "" "" "end"))))
++
++(ert-deftest test-terminal-scroll-down-at-the-top ()
++  "Going up from the first line keeps the column and the text."
++  (should (equal (test-terminal--screen "one\r\ntwo\e[1;3H\eMz")
++                 '(3 0 "  z" "one" "two")))
++  ;; The same in a scroll region, also if the screen is almost empty.
++  (should (equal (test-terminal--screen "one\r\ntwo\e[1;4r\e[1;3H\eMz")
++                 '(3 0 "  z" "one" "two")))
++  (should (equal (test-terminal--screen
++                  (concat test-terminal--lines "\e[2;3r\e[2;3H\eMz"))
++                 '(3 1 "one" "  z" "two" "four")))
++  ;; The last line of the region can fill the whole width.
++  (should (equal (test-terminal--screen
++                  (concat (make-string 40 ?a) "\r\ntwo\r\nthree\e[1;2r\eMz"))
++                 `(1 0 "z" ,(make-string 40 ?a) "three")))
++  ;; Above the region, nothing scrolls.
++  (should (equal (test-terminal--screen "one\r\ntwo\e[2;4r\e[1;3H\eMz")
++                 '(3 0 "onz" "two"))))
++
++(ert-deftest test-terminal-lines-outside-the-region ()
++  "Lines go in or out only while the cursor is in the scroll region."
++  (dolist (sequence '("\e[2L" "\e[2M"))
++    (should (equal (test-terminal--screen
++                    (concat test-terminal--lines "\e[2;3r\e[1;3H" sequence "z"))
++                   '(3 0 "onz" "two" "three" "four")))
++    (should (equal (test-terminal--screen
++                    (concat test-terminal--lines "\e[2;3r\e[4;3H" sequence "z"))
++                   '(3 3 "one" "two" "three" "fozr")))))
++
++(ert-deftest test-terminal-insert-spaces-at-the-edge ()
++  "Spaces that don't fit push out no other text."
++  (should (equal (test-terminal--screen "\e[2@a") '(1 0 "a")))
++  (should (equal (test-terminal--screen
++                  (concat (make-string 39 ?a) "b\e[3@"))
++                 `(39 0 ,(make-string 39 ?a)))))
++
+ (provide 'test-terminal)
+ 
+ ;;; test-terminal.el ends here

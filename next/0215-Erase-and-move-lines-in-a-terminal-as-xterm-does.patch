@@ -1,0 +1,127 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Brett Gilio <194427610+collide2954@users.noreply.github.com>
+Date: Mon, 28 Dec 2026 18:34:46 +0000
+Subject: [PATCH 215/229] Erase and move lines in a terminal as xterm does
+
+
+diff --git a/lisp/term.el b/lisp/term.el
+index 2dfa914..bfb2e01 100644
+--- a/lisp/term.el
++++ b/lisp/term.el
+@@ -4167,6 +4167,12 @@ all pending output has been dealt with."))
+ (defun term-erase-in-line (kind)
+   (when (>= kind 1) ;; erase left of point
+     (let ((cols (term-horizontal-column)) (saved-point (point)))
++      ;; The character at the cursor goes too.
++      (when (and (eq kind 1) (not (eolp)))
++        (term--split-wide-character)
++        (setq saved-point (point))
++        (term--delete-columns 1)
++        (save-excursion (term-insert-char ?\s 1)))
+       (term-vertical-motion 0)
+       (delete-region (point) saved-point)
+       (term-insert-char ?  cols)))
+@@ -4175,10 +4181,13 @@ all pending output has been dealt with."))
+ 	  (wrapped (and (zerop (term-horizontal-column))
+ 			(not (zerop (term-current-column))))))
+       (term-vertical-motion 1)
+-      ;; Do nothing if we have nothing to delete
+-      (unless (and (eq saved-point (1- (point)))
+-                   (eq (char-before) ?\n)
+-                   (not wrapped))
++      ;; Do nothing if we have nothing to delete.  At the end of the
++      ;; buffer, the new line below would also move `term-home-marker',
++      ;; if this is the first line of the screen.
++      (unless (or (eq saved-point (point))
++                  (and (eq saved-point (1- (point)))
++                       (eq (char-before) ?\n)
++                       (not wrapped)))
+         ;; Insert before deletion to preserve markers.
+         ;; wrapped is true if we're at the beginning of screen line,
+         ;; but not a buffer line.  If we delete the current screen line
+@@ -4207,13 +4216,17 @@ if KIND is 1, erase from home to point; else erase from home to point-max."
+ 	   (delete-region (point) (point-max))
+ 	   (when need-unwrap (term-unwrap-line))))
+ 	((let ((row (term-current-row))
+-	      (col (term-horizontal-column))
+-	      (start-region term-home-marker)
+-	      (end-region (if (eq kind 1) (point) (point-max))))
+-	   (delete-region start-region end-region)
+-	   (term-unwrap-line)
+-	   (when (eq kind 1)
+-	     (term-insert-char ?\n row))
++	       (col (term-horizontal-column)))
++           (if (eq kind 1)
++               ;; Erase this line up to the cursor, and all lines above.
++               (progn
++                 (term-erase-in-line 1)
++                 (term-vertical-motion 0)
++                 (delete-region term-home-marker (point))
++                 (term-unwrap-line)
++                 (term-insert-char ?\n row))
++	     (delete-region term-home-marker (point-max))
++	     (term-unwrap-line))
+ 	   (setq term-current-column nil)
+ 	   (setq term-current-row nil)
+ 	   (term-goto row col)))))
+@@ -4249,7 +4262,13 @@ if KIND is 1, erase from home to point; else erase from home to point-max."
+     (term-insert-char ?  count)
+     (goto-char save-point)))
+ 
++(defun term--start-of-line ()
++  "Move the cursor to the first column of its line."
++  (term-vertical-motion 0)
++  (setq term-current-column (term-start-line-column)))
++
+ (defun term-delete-lines (lines)
++  (term--start-of-line)
+   (let ((start (point))
+ 	(save-current-column term-current-column)
+ 	(save-start-line-column term-start-line-column)
+@@ -4270,6 +4289,7 @@ if KIND is 1, erase from home to point; else erase from home to point-max."
+     (goto-char start)))
+ 
+ (defun term-insert-lines (lines)
++  (term--start-of-line)
+   (let ((start (point))
+ 	(start-deleted)
+ 	(save-current-column term-current-column)
+diff --git a/test/misc/test-terminal.el b/test/misc/test-terminal.el
+index 8d62a3e..2aeaac7 100644
+--- a/test/misc/test-terminal.el
++++ b/test/misc/test-terminal.el
+@@ -99,6 +99,34 @@ and empty lines at the end of the screen don't count."
+   (should (equal (test-terminal--screen "abcdefgh\r漢") '(2 0 "漢cdefgh")))
+   (should (equal (test-terminal--screen "漢字abc\r\e[3Pz") '(1 0 "zabc"))))
+ 
++(defconst test-terminal--lines "one\r\ntwo\r\nthree\r\nfour"
++  "Four lines of output.")
++
++(ert-deftest test-terminal-erase-line-on-empty-screen ()
++  "Erasing an empty line at the top doesn't move the screen."
++  (should (equal (test-terminal--screen "\e[Kone\r\ntwo\e[H!")
++                 '(1 0 "!ne" "two")))
++  (should (equal (test-terminal--screen "\e[2J\e[H\e[K\r\n\e[Ktwo\e[Hone")
++                 '(3 0 "one" "two"))))
++
++(ert-deftest test-terminal-erase-to-cursor ()
++  "Erasing up to the cursor includes the character at the cursor."
++  (should (equal (test-terminal--screen
++                  (concat test-terminal--lines "\e[3;3H\e[1K"))
++                 '(2 2 "one" "two" "   ee" "four")))
++  (should (equal (test-terminal--screen
++                  (concat test-terminal--lines "\e[3;3H\e[1Jz"))
++                 '(3 2 "" "" "  zee" "four"))))
++
++(ert-deftest test-terminal-insert-and-delete-lines ()
++  "Inserting or deleting lines puts the cursor in the first column."
++  (should (equal (test-terminal--screen
++                  (concat test-terminal--lines "\e[2;3H\e[Lz"))
++                 '(1 1 "one" "z" "two" "three" "four")))
++  (should (equal (test-terminal--screen
++                  (concat test-terminal--lines "\e[2;3H\e[2Mz"))
++                 '(1 1 "one" "zour"))))
++
+ (provide 'test-terminal)
+ 
+ ;;; test-terminal.el ends here

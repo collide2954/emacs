@@ -1,0 +1,688 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Brett Gilio <194427610+collide2954@users.noreply.github.com>
+Date: Mon, 28 Dec 2026 18:58:19 +0000
+Subject: [PATCH 219/229] Show all text styles and the background of erased
+ text in a terminal
+
+
+diff --git a/doc/emacs/misc.texi b/doc/emacs/misc.texi
+index 364ffed..7db3d92 100644
+--- a/doc/emacs/misc.texi
++++ b/doc/emacs/misc.texi
+@@ -1464,8 +1464,10 @@ by the faces @code{term-color-black}, @code{term-color-red},
+ @code{term-color-green}, @code{term-color-yellow}
+ @code{term-color-blue}, @code{term-color-magenta},
+ @code{term-color-cyan}, @code{term-color-white},
+-@code{term-color-underline}, and @code{term-color-bold}.
+-@xref{Faces}.
++@code{term-underline}, and @code{term-bold}.
++@xref{Faces}.  Text can also be struck through, or have a line above
++it, or a double, wavy, dotted or dashed underline, which can have a
++color of its own.
+ 
+   You can also use Term mode to communicate with a device connected to
+ a serial port.  @xref{Serial Terminal}.
+diff --git a/lisp/term.el b/lisp/term.el
+index 71d4f82..88f09a2 100644
+--- a/lisp/term.el
++++ b/lisp/term.el
+@@ -775,7 +775,13 @@ Buffer local variable.")
+ (defvar term-ansi-current-bold nil)
+ (defvar term-ansi-current-faint nil)
+ (defvar term-ansi-current-italic nil)
+-(defvar term-ansi-current-underline nil)
++(defvar term-ansi-current-underline nil
++  "Non-nil if text gets a line below it.
++The value t stands for a plain line.  Other values are the :style of the
++:underline attribute, see Info node `(elisp) Face Attributes'.")
++(defvar-local term--current-underline-color nil)
++(defvar-local term--current-overline nil)
++(defvar-local term--current-strike-through nil)
+ (defvar term-ansi-current-slow-blink nil)
+ (defvar term-ansi-current-fast-blink nil)
+ (defvar term-ansi-current-color nil)
+@@ -1131,6 +1137,9 @@ For custom keybindings purposes please note there is also
+   (setq term-ansi-current-faint nil)
+   (setq term-ansi-current-italic nil)
+   (setq term-ansi-current-underline nil)
++  (setq term--current-underline-color nil)
++  (setq term--current-overline nil)
++  (setq term--current-strike-through nil)
+   (setq term-ansi-current-slow-blink nil)
+   (setq term-ansi-current-fast-blink nil)
+   (setq term-ansi-current-reverse nil)
+@@ -1233,6 +1242,10 @@ Entry to this mode runs the hooks on `term-mode-hook'."
+ 
+   ;; Of course these have to be buffer-local -mm
+   (make-local-variable 'term-ansi-current-bold)
++  (make-local-variable 'term-ansi-current-faint)
++  (make-local-variable 'term-ansi-current-italic)
++  (make-local-variable 'term-ansi-current-slow-blink)
++  (make-local-variable 'term-ansi-current-fast-blink)
+   (make-local-variable 'term-ansi-current-color)
+   (make-local-variable 'term-ansi-face-already-done)
+   (make-local-variable 'term-ansi-current-bg-color)
+@@ -2956,6 +2969,14 @@ See `term-prompt-regexp'."
+   (cond (term-current-column)
+ 	((setq term-current-column (current-column)))))
+ 
++(defun term--face-after-line ()
++  "Return the face of the empty columns after this line.
++If they are erased text with a background color, the newline has it."
++  (let ((face (get-text-property (line-end-position) 'font-lock-face)))
++    (if (eq (car-safe face) :background)
++        face
++      'default)))
++
+ (defun term-move-to-column (column)
+   (setq term-current-column column)
+   (let ((line-end-position (line-end-position)))
+@@ -2964,7 +2985,8 @@ See `term-prompt-regexp'."
+     ;; from the last character on the line, set the face for the chars
+     ;; to default.
+     (when (> (point) line-end-position)
+-      (put-text-property line-end-position (point) 'font-lock-face 'default))))
++      (put-text-property line-end-position (point) 'font-lock-face
++                         (term--face-after-line)))))
+ 
+ ;; Move DELTA column right (or left if delta < 0 limiting at column 0).
+ (defun term-move-columns (delta)
+@@ -3013,7 +3035,7 @@ half that stays."
+   (term--split-wide-character)
+   (setq count (min count (- term-width (term-horizontal-column))))
+   (term--delete-columns count)
+-  (save-excursion (term-insert-char ?\s count)))
++  (save-excursion (term--insert-erased ?\s count)))
+ 
+ (defun term--split-wide-character ()
+   "If the cursor is on the right half of a wide character, replace it.
+@@ -3026,6 +3048,18 @@ Both halves become spaces, so that text can go in at the cursor."
+         (backward-char extra)))))
+ 
+ ;; Insert COUNT copies of CHAR in the default face.
++(defun term--erase-face ()
++  "Return the face of erased text, which keeps the background color."
++  (let ((background (term--color-as-hex nil)))
++    (if background
++        `(:background ,background :extend t)
++      'default)))
++
++(defun term--insert-erased (char count)
++  "Insert COUNT copies of CHAR, a space or a newline, as erased text."
++  (insert (propertize (make-string count char)
++                      'font-lock-face (term--erase-face))))
++
+ (defun term-insert-char (char count)
+   (let ((old-point (point)))
+     (insert-char char count)
+@@ -3187,7 +3221,10 @@ Both halves become spaces, so that text can go in at the cursor."
+               term-ansi-current-reverse
+               term-current-face
+               term--charsets
+-              term--origin-mode)))
++              term--origin-mode
++              term--current-underline-color
++              term--current-overline
++              term--current-strike-through)))
+ 
+ (defun term--restore-cursor ()
+   "Restore what `term--save-cursor' saved."
+@@ -3213,7 +3250,10 @@ Both halves become spaces, so that text can go in at the cursor."
+         ,term-ansi-current-reverse
+         ,term-current-face
+         ,term--charsets
+-        ,term--origin-mode)
++        ,term--origin-mode
++        ,term--current-underline-color
++        ,term--current-overline
++        ,term--current-strike-through)
+      term-saved-cursor)))
+ 
+ (defun term--soft-reset ()
+@@ -3352,8 +3392,12 @@ can also end in the middle of the terminator."
+                   ;; following point if not eob nor insert-mode.
+                   (term--split-wide-character)
+                   (let ((old-column (term-horizontal-column))
+-                        (old-point (point))
+                         columns)
++                    ;; Text above can go away while this goes in, so set
++                    ;; the face first.
++                    (setq decoded-substring
++                          (propertize decoded-substring
++                                      'font-lock-face term-current-face))
+                     (unless term-suppress-hard-newline
+                       (while (> (+ (term--string-width decoded-substring)
+                                    old-column)
+@@ -3402,10 +3446,7 @@ can also end in the middle of the terminator."
+                           (when (> (current-column) term-width)
+                             (backward-char))
+                           (delete-region (point) (line-end-position)))
+-                        (goto-char pos)))
+-
+-                    (put-text-property old-point (point)
+-                                       'font-lock-face term-current-face))
++                        (goto-char pos))))
+                   ;; If the last char was written in last column and auto-margins is enabled,
+                   ;; back up one column, but remember we did so.
+                   ;; Thus we emulate xterm/vt100-style line-wrapping.
+@@ -3483,7 +3524,11 @@ can also end in the middle of the terminator."
+                             ;; from 0 (according to [ECMA-48] we
+                             ;; should, but all commands we support
+                             ;; default to 0 values anyway).
+-                            #'string-to-number
++                            (lambda (param)
++                              (if (string-search ":" param)
++                                  (mapcar #'string-to-number
++                                          (split-string param ":"))
++                                (string-to-number param)))
+                             (split-string ctl-params ";"))
+                            (aref str (1- ctl-end))
+                            private)))))
+@@ -3732,11 +3777,13 @@ option is enabled.  See `term-set-goto-process-mark'."
+ 
+ (defun term--color-as-hex (for-foreground)
+   "Return the current ANSI color as a hexadecimal color string.
+-Use the current background color if FOR-FOREGROUND is nil,
+-otherwise use the current foreground color.  Return nil if the
+-color is unset in the terminal state."
+-  (let ((color (if for-foreground term-ansi-current-color
+-                 term-ansi-current-bg-color)))
++Use the current background color if FOR-FOREGROUND is nil, the color of
++the underline if it is `underline', otherwise the current foreground
++color.  Return nil if the color is unset in the terminal state."
++  (let ((color (pcase for-foreground
++                 ('nil term-ansi-current-bg-color)
++                 ('underline term--current-underline-color)
++                 (_ term-ansi-current-color))))
+     (when color
+       (or (ansi-color--code-as-hex (1- color))
+           (progn
+@@ -3756,88 +3803,99 @@ color is unset in the terminal state."
+   (declare (obsolete term--handle-colors-list "29.1"))
+   (term--handle-colors-list (list parameter)))
+ 
++(defun term--flatten-color-parameter (parameter)
++  "Return the list of parameters that PARAMETER, a list, stands for.
++Programs can write a color as \"38;2;R;G;B\" or \"38:2:SPACE:R:G:B\", where
++SPACE is the color space and can be missing."
++  (pcase parameter
++    (`(,(and code (or 38 48 58)) 2 ,_ ,r ,g ,b . ,_) (list code 2 r g b))
++    (_ parameter)))
++
+ (defun term--handle-colors-list (parameters)
+-  (while parameters
+-    (pcase (pop parameters)
+-      (1 (setq term-ansi-current-bold t))       ; (terminfo: bold)
+-      (2 (setq term-ansi-current-faint t))      ; (terminfo: dim)
+-      (3 (setq term-ansi-current-italic t))     ; (terminfo: sitm)
+-      (4 (setq term-ansi-current-underline t))  ; (terminfo: smul)
+-      (5 (setq term-ansi-current-slow-blink t)) ; (terminfo: blink)
+-      (6 (setq term-ansi-current-fast-blink t))
+-      (7 (setq term-ansi-current-reverse t))    ; (terminfo: smso, rev)
+-      (8 (setq term-ansi-current-invisible t))  ; (terminfo: invis)
+-      (21 (setq term-ansi-current-bold nil))
+-      (22 (setq term-ansi-current-bold nil)
+-          (setq term-ansi-current-faint nil))
+-      (23 (setq term-ansi-current-italic nil))    ; (terminfo: ritm)
+-      (24 (setq term-ansi-current-underline nil)) ; (terminfo: rmul)
+-      (25 (setq term-ansi-current-slow-blink nil)
+-          (setq term-ansi-current-fast-blink nil))
+-      (27 (setq term-ansi-current-reverse nil)) ; (terminfo: rmso)
+-
+-      ;; Foreground (terminfo: setaf)
+-      ((and param (guard (<= 30 param 37)))
+-       (setq term-ansi-current-color (- param 29)))
+-
+-      ;; Bright foreground (terminfo: setaf)
+-      ((and param (guard (<= 90 param 97)))
+-       (setq term-ansi-current-color (- param 81)))
+-
+-      ;; Extended foreground (terminfo: setaf)
+-      (38
+-       (pcase (pop parameters)
+-         ;; 256 color
+-         (5 (if (setq term-ansi-current-color (pop parameters))
+-                (incf term-ansi-current-color)
+-              (term-ansi-reset)))
+-         ;; Full 24-bit color
+-         (2 (cl-loop with color = (1+ 256) ; Base
+-                     for i from 16 downto 0 by 8
+-                     if (pop parameters)
+-                     do (setq color (+ color (ash it i)))
+-                     else return (term-ansi-reset)
+-                     finally
+-                     (if (> color (+ 1 256 #xFFFFFF))
+-                         (term-ansi-reset)
+-                       (setq term-ansi-current-color color))))
+-         (_ (term-ansi-reset))))
+-
+-      ;; Reset foreground (terminfo: op)
+-      (39 (setq term-ansi-current-color nil))
+-
+-      ;; Background (terminfo: setab)
+-      ((and param (guard (<= 40 param 47)))
+-       (setq term-ansi-current-bg-color (- param 39)))
+-
+-      ;; Bright background (terminfo: setab)
+-      ((and param (guard (<= 100 param 107)))
+-       (setq term-ansi-current-bg-color (- param 91)))
+-
+-      ;; Extended background (terminfo: setab)
+-      (48
+-       (pcase (pop parameters)
+-         ;; 256 color
+-         (5 (if (setq term-ansi-current-bg-color (pop parameters))
+-                (incf term-ansi-current-bg-color)
+-              (term-ansi-reset)))
+-         ;; Full 24-bit color
+-         (2 (cl-loop with color = (1+ 256) ; Base
+-                     for i from 16 downto 0 by 8
+-                     if (pop parameters)
+-                     do (setq color (+ color (ash it i)))
+-                     else return (term-ansi-reset)
+-                     finally
+-                     (if (> color (+ 1 256 #xFFFFFF))
+-                         (term-ansi-reset)
+-                       (setq term-ansi-current-bg-color color))))
+-         (_ (term-ansi-reset))))
+-
+-      ;; Reset background (terminfo: op)
+-      (49 (setq term-ansi-current-bg-color nil))
+-
+-      ;; 0 (Reset) (terminfo: sgr0) or unknown (reset anyway)
+-      (_ (term-ansi-reset))))
++  "Set the colors and the style of the text that follows.
++PARAMETERS is a list of numbers.  Where the program put colons between
++numbers, these numbers are a list inside of it."
++  (cl-flet ((color ()
++              (pcase (pop parameters)
++                ;; 256 color
++                (5 (let ((index (pop parameters)))
++                     (and index (<= index 255) (1+ index))))
++                ;; Full 24-bit color
++                (2 (let ((r (pop parameters))
++                         (g (pop parameters))
++                         (b (pop parameters)))
++                     (and b (<= (max r g b) 255)
++                          (+ 1 256 (ash r 16) (ash g 8) b)))))))
++    (while parameters
++      (pcase (pop parameters)
++        ;; 0 (Reset) (terminfo: sgr0)
++        (0 (term-ansi-reset))
++        (1 (setq term-ansi-current-bold t))       ; (terminfo: bold)
++        (2 (setq term-ansi-current-faint t))      ; (terminfo: dim)
++        (3 (setq term-ansi-current-italic t))     ; (terminfo: sitm)
++        (4 (setq term-ansi-current-underline t))  ; (terminfo: smul)
++        (`(4 ,style . ,_)                         ; (terminfo: Smulx)
++         (setq term-ansi-current-underline
++               (pcase style
++                 (0 nil) (2 'double-line) (3 'wave) (4 'dots) (5 'dashes)
++                 (_ t))))
++        (5 (setq term-ansi-current-slow-blink t)) ; (terminfo: blink)
++        (6 (setq term-ansi-current-fast-blink t))
++        (7 (setq term-ansi-current-reverse t))    ; (terminfo: smso, rev)
++        (8 (setq term-ansi-current-invisible t))  ; (terminfo: invis)
++        (9 (setq term--current-strike-through t)) ; (terminfo: smxx)
++        (21 (setq term-ansi-current-underline 'double-line))
++        (22 (setq term-ansi-current-bold nil)
++            (setq term-ansi-current-faint nil))
++        (23 (setq term-ansi-current-italic nil))    ; (terminfo: ritm)
++        (24 (setq term-ansi-current-underline nil)) ; (terminfo: rmul)
++        (25 (setq term-ansi-current-slow-blink nil)
++            (setq term-ansi-current-fast-blink nil))
++        (27 (setq term-ansi-current-reverse nil)) ; (terminfo: rmso)
++        (28 (setq term-ansi-current-invisible nil))
++        (29 (setq term--current-strike-through nil)) ; (terminfo: rmxx)
++
++        ;; Foreground (terminfo: setaf)
++        ((and (pred integerp) param (guard (<= 30 param 37)))
++         (setq term-ansi-current-color (- param 29)))
++
++        ;; Bright foreground (terminfo: setaf)
++        ((and (pred integerp) param (guard (<= 90 param 97)))
++         (setq term-ansi-current-color (- param 81)))
++
++        ;; Extended foreground (terminfo: setaf)
++        (38 (when-let* ((color (color)))
++              (setq term-ansi-current-color color)))
++
++        ;; Reset foreground (terminfo: op)
++        (39 (setq term-ansi-current-color nil))
++
++        ;; Background (terminfo: setab)
++        ((and (pred integerp) param (guard (<= 40 param 47)))
++         (setq term-ansi-current-bg-color (- param 39)))
++
++        ;; Bright background (terminfo: setab)
++        ((and (pred integerp) param (guard (<= 100 param 107)))
++         (setq term-ansi-current-bg-color (- param 91)))
++
++        ;; Extended background (terminfo: setab)
++        (48 (when-let* ((color (color)))
++              (setq term-ansi-current-bg-color color)))
++
++        ;; Reset background (terminfo: op)
++        (49 (setq term-ansi-current-bg-color nil))
++
++        (53 (setq term--current-overline t))
++        (55 (setq term--current-overline nil))
++
++        ;; Color of the underline
++        (58 (when-let* ((color (color)))
++              (setq term--current-underline-color color)))
++        (59 (setq term--current-underline-color nil))
++
++        ((and (pred consp) param)
++         (setq parameters
++               (append (term--flatten-color-parameter param) parameters))))))
+ 
+   (let (fg bg)
+     (if term-ansi-current-invisible
+@@ -3850,7 +3908,18 @@ color is unset in the terminal state."
+             ,@(when bg `(:background ,bg))
+             ,@(when (and term-ansi-current-reverse
+                          (not term-ansi-current-invisible))
+-                (list :inverse-video term-ansi-current-reverse)))))
++                (list :inverse-video term-ansi-current-reverse))
++            ,@(when (or (and term-ansi-current-underline
++                             term--current-underline-color)
++                        (not (memq term-ansi-current-underline '(nil t))))
++                `(:underline
++                  ( :style ,(if (eq term-ansi-current-underline t)
++                                'line
++                              term-ansi-current-underline)
++                    ,@(when term--current-underline-color
++                        `(:color ,(term--color-as-hex 'underline))))))
++            ,@(when term--current-overline '(:overline t))
++            ,@(when term--current-strike-through '(:strike-through t)))))
+ 
+   (setq term-current-face
+         `(,term-current-face
+@@ -3860,7 +3929,8 @@ color is unset in the terminal state."
+               '(term-faint))
+           ,@(when term-ansi-current-italic
+               '(term-italic))
+-          ,@(when term-ansi-current-underline
++          ,@(when (and (eq term-ansi-current-underline t)
++                       (not term--current-underline-color))
+               '(term-underline))
+           ,@(when term-ansi-current-slow-blink
+               '(term-slow-blink))
+@@ -3901,7 +3971,8 @@ If PRIVATE is non-nil, MODE is one of the private modes of DEC and xterm."
+      (if on
+          (unless (term-using-alternate-sub-buffer)
+            (term--save-cursor)
+-           (term-switch-to-alternate-sub-buffer t t))
++           (term-switch-to-alternate-sub-buffer t t)
++           (term-erase-in-display 2))
+        (term-switch-to-alternate-sub-buffer nil 'saved)))))
+ 
+ (defun term-handle-ansi-escape (proc params char &optional private)
+@@ -3969,7 +4040,10 @@ If PRIVATE is non-nil, MODE is one of the private modes of DEC and xterm."
+    ;; After a character in the last column, nothing is right of the cursor.
+    ((and (eq char ?K) term-do-line-wrapping (eq (car params) 0)))
+    ((and (eq char ?J) term-do-line-wrapping (eq (car params) 0))
+-    (delete-region (line-end-position) (point-max)))
++    (save-excursion
++      (delete-region (line-end-position) (point-max))
++      (goto-char (point-max))
++      (term--erase-lines (- term-height (term-current-row)))))
+    ;; \E[J - clear to end of screen (terminfo: ed, clear)
+    ((eq char ?J)
+     (term-erase-in-display (car params)))
+@@ -4359,7 +4433,7 @@ all pending output has been dealt with."))
+ 		 (term-vertical-motion down)
+ 		 (term-adjust-current-row-cache (- scroll-needed)))
+ 	       (setq term-current-column nil)
+-	       (term-insert-char ?\n (abs scroll-needed)))
++	       (term--insert-erased ?\n (abs scroll-needed)))
+ 	      ((and (numberp term-pager-count)
+ 		    (< (setq term-pager-count (- term-pager-count down))
+ 		       0))
+@@ -4391,7 +4465,7 @@ all pending output has been dealt with."))
+ 	   (when (= (term-current-row) 0)
+ 	     ;; Insert lines if at the beginning.
+              (term-vertical-motion 0)
+-	     (save-excursion (term-insert-char ?\n (- down)))
++	     (save-excursion (term--insert-erased ?\n (- down)))
+ 	     (save-excursion
+ 	       (let (p)
+ 		 ;; Delete lines from the end.
+@@ -4418,26 +4492,34 @@ all pending output has been dealt with."))
+   (when (>= kind 1) ;; erase left of point
+     (let ((cols (term-horizontal-column)) (saved-point (point)))
+       ;; The character at the cursor goes too.
+-      (when (and (eq kind 1) (not (eolp)))
++      (when (and (eq kind 1)
++                 (not (and (eolp)
++                           (eq (term--erase-face) 'default)
++                           (eq (term--face-after-line) 'default))))
+         (term--split-wide-character)
+         (setq saved-point (point))
+         (term--delete-columns 1)
+-        (save-excursion (term-insert-char ?\s 1)))
++        (save-excursion (term--insert-erased ?\s 1)))
+       (term-vertical-motion 0)
+       (delete-region (point) saved-point)
+-      (term-insert-char ?  cols)))
++      (term--insert-erased ?\s cols)))
+   (when (not (eq kind 1)) ;; erase right of point
+     (let ((saved-point (point))
+ 	  (wrapped (and (zerop (term-horizontal-column))
+-			(not (zerop (term-current-column))))))
++			(not (zerop (term-current-column)))))
++          (face (term--erase-face)))
+       (term-vertical-motion 1)
+-      ;; Do nothing if we have nothing to delete.  At the end of the
+-      ;; buffer, the new line below would also move `term-home-marker',
+-      ;; if this is the first line of the screen.
+-      (unless (or (eq saved-point (point))
+-                  (and (eq saved-point (1- (point)))
+-                       (eq (char-before) ?\n)
+-                       (not wrapped)))
++      (cond
++       ;; At the end of the buffer, the new line below would also move
++       ;; `term-home-marker', if this is the first line of the screen.
++       ((eq saved-point (point))
++        (unless (eq face 'default)
++          (insert ?\n)))
++       ;; Do nothing if we have nothing to delete.
++       ((and (eq saved-point (1- (point)))
++             (eq (char-before) ?\n)
++             (not wrapped)))
++       (t
+         ;; Insert before deletion to preserve markers.
+         ;; wrapped is true if we're at the beginning of screen line,
+         ;; but not a buffer line.  If we delete the current screen line
+@@ -4452,10 +4534,16 @@ all pending output has been dealt with."))
+           (when wrapped
+ 	    (insert-before-markers ? ))
+           (insert-before-markers ?\n)
+-          (delete-region saved-point deletion-point)))
+-      (put-text-property saved-point (point) 'font-lock-face 'default)
++          (delete-region saved-point deletion-point))))
++      (put-text-property saved-point (point) 'font-lock-face face)
+       (goto-char saved-point))))
+ 
++(defun term--erase-lines (count)
++  "Put COUNT erased lines after point, if they have a background color.
++Otherwise the lines need no text."
++  (unless (eq (term--erase-face) 'default)
++    (save-excursion (term--insert-erased ?\n count))))
++
+ (defun term-erase-in-display (kind)
+   "Erase (that is blank out) part of the window.
+ If KIND is 0, erase from point to point-max;
+@@ -4468,7 +4556,8 @@ above the screen; else erase from home to point-max."
+         ((eq kind 0)
+ 	 (let ((need-unwrap (bolp)))
+ 	   (delete-region (point) (point-max))
+-	   (when need-unwrap (term-unwrap-line))))
++	   (when need-unwrap (term-unwrap-line))
++           (term--erase-lines (- term-height (term-current-row)))))
+ 	((let ((row (term-current-row))
+ 	       (col (term-horizontal-column)))
+            (if (eq kind 1)
+@@ -4478,9 +4567,10 @@ above the screen; else erase from home to point-max."
+                  (term-vertical-motion 0)
+                  (delete-region term-home-marker (point))
+                  (term-unwrap-line)
+-                 (term-insert-char ?\n row))
++                 (term--insert-erased ?\n row))
+ 	     (delete-region term-home-marker (point-max))
+-	     (term-unwrap-line))
++	     (term-unwrap-line)
++             (term--erase-lines term-height))
+ 	   (setq term-current-column nil)
+ 	   (setq term-current-row nil)
+ 	   (term-goto row col)))))
+@@ -4491,7 +4581,17 @@ above the screen; else erase from home to point-max."
+     (term-unwrap-line)
+     (goto-char save-point)
+     (term--split-wide-character)
+-    (term--delete-columns count)))
++    (setq count (min count (- term-width (term-horizontal-column))))
++    (term--delete-columns count)
++    ;; The line gets as many erased columns at its end.
++    (unless (and (eq (term--erase-face) 'default)
++                 (eq (term--face-after-line) 'default))
++      (let ((column (term-current-column)))
++        (term-move-to-column (+ (term-start-line-column)
++                                (- term-width count)))
++        (delete-region (point) (line-end-position))
++        (term--insert-erased ?\s count)
++        (term-move-to-column column)))))
+ 
+ ;; Insert COUNT spaces after point, but do not change any of
+ ;; following screen lines.  Hence we may have to delete characters
+@@ -4511,11 +4611,12 @@ above the screen; else erase from home to point-max."
+     ;; from the last character on the line, set the face for the chars
+     ;; to default.
+     (when (>= (point) pnt-at-eol)
+-      (put-text-property pnt-at-eol (point) 'font-lock-face 'default))
++      (put-text-property pnt-at-eol (point) 'font-lock-face
++                         (term--face-after-line)))
+     (when (> save-eol (point))
+       (delete-region (point) save-eol))
+     (goto-char save-point)
+-    (term-insert-char ?  count)
++    (term--insert-erased ?\s count)
+     (goto-char save-point)))
+ 
+ (defun term--start-of-line ()
+@@ -4542,7 +4643,7 @@ above the screen; else erase from home to point-max."
+     (term-down lines)
+     (delete-region start (point))
+     (term-down (- (1+ term-scroll-end) save-current-row lines))
+-    (term-insert-char ?\n lines)
++    (term--insert-erased ?\n lines)
+     (setq term-current-column save-current-column)
+     (setq term-start-line-column save-start-line-column)
+     (setq term-current-row save-current-row)
+@@ -4574,7 +4675,7 @@ above the screen; else erase from home to point-max."
+     (setq term-current-column save-current-column)
+     (setq term-start-line-column save-start-line-column)
+     (setq term-current-row save-current-row)
+-    (term-insert-char ?\n lines)
++    (term--insert-erased ?\n lines)
+     (goto-char start)))
+ 
+ (defun term-start-output-log (name)
+diff --git a/test/misc/test-terminal.el b/test/misc/test-terminal.el
+index e699b0f..fea91b5 100644
+--- a/test/misc/test-terminal.el
++++ b/test/misc/test-terminal.el
+@@ -265,6 +265,93 @@ and empty lines at the end of the screen don't count."
+                     #'buffer-string)
+                    (test-terminal--run shell #'buffer-string)))))
+ 
++(defun test-terminal--face (output attribute &optional column row)
++  "Return ATTRIBUTE of the text at COLUMN and ROW after OUTPUT.
++COLUMN and ROW are 0 by default.  After the end of a line, the newline
++says what the rest of the line looks like."
++  (test-terminal--run
++   output
++   (lambda ()
++     (goto-char term-home-marker)
++     (forward-line (or row 0))
++     (goto-char (min (+ (point) (or column 0)) (line-end-position)))
++     (let ((faces (get-text-property (point) 'font-lock-face)))
++       (when (keywordp (car-safe faces))
++         (setq faces (list faces)))
++       (cl-loop for face in (ensure-list faces)
++                if (and (consp face) (plist-member face attribute))
++                return (plist-get face attribute))))))
++
++(ert-deftest test-terminal-text-styles ()
++  "The styles of text that programs use all show."
++  (pcase-dolist
++      (`(,output ,attribute ,value)
++       '(("\e[9mtext" :strike-through t)
++         ("\e[9m\e[29mtext" :strike-through nil)
++         ("\e[53mtext" :overline t)
++         ("\e[53m\e[55mtext" :overline nil)
++         ("\e[21mtext" :underline (:style double-line))
++         ("\e[4:3mtext" :underline (:style wave))
++         ("\e[4:3m\e[4:0mtext" :underline nil)
++         ("\e[4:3m\e[24mtext" :underline nil)
++         ("\e[4;58;2;255;0;0mtext" :underline (:style line :color "#FF0000"))
++         ("\e[4:3;58:2::255:0:0mtext" :underline
++          (:style wave :color "#FF0000"))
++         ;; The two ways to write a color.
++         ("\e[38;2;1;2;3mtext" :foreground "#010203")
++         ("\e[38:2:1:2:3mtext" :foreground "#010203")
++         ("\e[38:2::1:2:3mtext" :foreground "#010203")
++         ("\e[48:2::1:2:3mtext" :background "#010203")
++         ;; What follows a color isn't part of it.
++         ("\e[38:2::1:2:3;9mtext" :strike-through t)
++         ("\e[58;5;9;9mtext" :strike-through t)
++         ;; A number that no color has changes nothing.
++         ("\e[38;5;999mtext" :foreground nil)
++         ("\e[9;0mtext" :strike-through nil)))
++    (ert-info ((prin1-to-string output) :prefix "Output: ")
++      (should (equal (test-terminal--face output attribute) value))))
++  ;; The style of a plain underline stays the face for it.
++  (test-terminal--run
++   "\e[4mtext"
++   (lambda ()
++     (should (memq 'term-underline
++                   (ensure-list (get-text-property term-home-marker
++                                                   'font-lock-face)))))))
++
++(ert-deftest test-terminal-styles-of-each-terminal ()
++  "Italic text in one terminal doesn't change another one."
++  (test-terminal--run "\e[2;3;5;6;9;53mtext" #'ignore)
++  (dolist (variable '(term-ansi-current-faint
++                      term-ansi-current-italic
++                      term-ansi-current-slow-blink
++                      term-ansi-current-fast-blink
++                      term--current-strike-through
++                      term--current-overline))
++    (should-not (default-value variable))))
++
++(ert-deftest test-terminal-erase-with-background ()
++  "Erased text gets the background color that the program chose."
++  (let ((red "\e[48;2;255;0;0m")
++        (text "one\r\ntwo\r\nthree\e[2;2H"))
++    (pcase-dolist
++        (`(,sequence ,column ,row ,erased)
++         '(("\e[K" 1 1 t) ("\e[K" 39 1 t) ("\e[K" 0 1 nil) ("\e[K" 39 2 nil)
++           ("\e[1K" 0 1 t) ("\e[1K" 2 1 nil)
++           ("\e[2K" 0 1 t) ("\e[2K" 39 1 t) ("\e[2K" 0 0 nil)
++           ("\e[J" 39 1 t) ("\e[J" 0 2 t) ("\e[J" 0 7 t) ("\e[J" 0 0 nil)
++           ("\e[2J" 0 0 t) ("\e[2J" 39 8 t)
++           ("\e[2X" 1 1 t) ("\e[2X" 3 1 nil)
++           ("\e[2P" 38 1 t) ("\e[2P" 37 1 nil)
++           ("\e[2@" 1 1 t) ("\e[2@" 3 1 nil)
++           ("\e[L" 0 1 t) ("\e[L" 0 2 nil)))
++      (ert-info ((format "%S, column %d, row %d" sequence column row))
++        (should (equal (test-terminal--face (concat text red sequence)
++                                            :background column row)
++                       (and erased "#FF0000")))))
++    ;; Text that comes later has its own color.
++    (should-not (test-terminal--face (concat red "\e[2K\e[mtext")
++                                     :background))))
++
+ (provide 'test-terminal)
+ 
+ ;;; test-terminal.el ends here

@@ -1,0 +1,206 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Brett Gilio <194427610+collide2954@users.noreply.github.com>
+Date: Mon, 28 Dec 2026 19:31:42 +0000
+Subject: [PATCH 226/229] Redisplay less often while a process prints a lot
+
+Emacs redisplayed after each 4 KB from a process on a pseudoterminal, and
+Term redisplayed once more itself.  For a program that prints a lot this
+took most of the time.
+
+* src/process.c (process_output_redisplay_time)
+(redisplay_process_output, process_output_displayed_recently): New.
+(wait_reading_process_output): Show the first part of the output at once,
+and the next parts together after a short time or when the output pauses.
+(syms_of_process) <process-output-redisplay-interval>: New variable.
+* lisp/term.el (term-emulate-terminal): Leave the redisplay to the loop
+that reads the output.
+* doc/lispref/processes.texi (Output from Processes): Document the
+variable.
+* test/misc/test-personal-defaults.el
+(personal-defaults-process-output-redisplay): New test.
+
+diff --git a/doc/lispref/processes.texi b/doc/lispref/processes.texi
+index b340067..4d06129 100644
+--- a/doc/lispref/processes.texi
++++ b/doc/lispref/processes.texi
+@@ -1676,6 +1676,16 @@ Emacs tries to read it.  The default is @code{nil}, since a
+ non-@code{nil} value reduces performance.
+ @end defvar
+ 
++@defvar process-output-redisplay-interval
++While Emacs waits for input, it redisplays the windows to show the output
++that arrives from subprocesses.  A subprocess that prints a lot does so in
++small parts, and a redisplay for each part can take more time than
++everything else.  Therefore Emacs shows the first part at once, and the
++parts that follow it together, after this number of seconds or as soon as
++the output pauses.  The default is 0.03.  If the value is @code{nil} or
++zero, Emacs redisplays after each part.
++@end defvar
++
+ @menu
+ * Process Buffers::         By default, output is put in a buffer.
+ * Filter Functions::        Filter functions accept output from the process.
+diff --git a/lisp/term.el b/lisp/term.el
+index 2ad473f..921ea9b 100644
+--- a/lisp/term.el
++++ b/lisp/term.el
+@@ -3778,11 +3778,7 @@ can also end in the middle of the terminator."
+ 	      (forward-line (- term-buffer-maximum-size))
+ 	      (beginning-of-line)
+ 	      (delete-region (point-min) (point))))
+-	  (set-marker save-marker nil)))
+-      ;; This might be expensive, but we need it to handle something
+-      ;; like `sleep 5 | less -c' in more-or-less real time.
+-      (when (get-buffer-window (current-buffer))
+-        (redisplay)))))
++	  (set-marker save-marker nil))))))
+ 
+ (defvar-local term-goto-process-mark t
+   "Whether to reset point to the current process mark after this command.
+diff --git a/src/process.c b/src/process.c
+index 1a3cb10..f5ab3da 100644
+--- a/src/process.c
++++ b/src/process.c
+@@ -5272,6 +5272,34 @@ wait_for_tls_negotiation (Lisp_Object process)
+ #endif
+ }
+ 
++/* When the last redisplay for the output of a process ended.  */
++static struct timespec process_output_redisplay_time;
++
++/* Redisplay to show the output of a process.  */
++static void
++redisplay_process_output (void)
++{
++  redisplay_preserve_echo_area (12);
++  process_output_redisplay_time = monotonic_coarse_timespec ();
++}
++
++/* Return true if so little time passed since the last redisplay for the
++   output of a process that the next one can wait.  A process that prints
++   a lot does so in small parts, and a redisplay for each of them takes
++   more time than everything else.  */
++static bool
++process_output_displayed_recently (void)
++{
++  if (!NUMBERP (Vprocess_output_redisplay_interval))
++    return false;
++  double interval = XFLOATINT (Vprocess_output_redisplay_interval);
++  if (! (0 < interval))
++    return false;
++  struct timespec next = timespec_add (process_output_redisplay_time,
++				       dtotimespec (interval));
++  return timespec_cmp (monotonic_coarse_timespec (), next) < 0;
++}
++
+ static void
+ wait_reading_process_output_unwind (int data)
+ {
+@@ -5358,6 +5386,8 @@ wait_reading_process_output (intmax_t time_limit, int nsecs, int read_kbd,
+   bool no_avail;
+   /* How many calls to select in a row found a closed descriptor.  */
+   int closed_descriptors = 0;
++  /* Whether output arrived that the screen doesn't show yet.  */
++  bool output_not_displayed = false;
+   int xerrno;
+   Lisp_Object proc;
+   struct timespec timeout, end_time, timer_delay;
+@@ -5865,6 +5895,13 @@ wait_reading_process_output (intmax_t time_limit, int nsecs, int read_kbd,
+ 
+       if (nfds == 0)
+ 	{
++	  /* No more output for now, so show what there is.  */
++	  if (output_not_displayed)
++	    {
++	      output_not_displayed = false;
++	      redisplay_process_output ();
++	    }
++
+ 	  if (!read_kbd && update_tick != process_tick)
+ 	    {
+ 	      /* This is for the case where we bypassed a similar call
+@@ -6065,7 +6102,12 @@ wait_reading_process_output (intmax_t time_limit, int nsecs, int read_kbd,
+ 		  last_read_channel = channel;
+ 
+ 		  if (do_display)
+-		    redisplay_preserve_echo_area (12);
++		    {
++		      output_not_displayed
++			= !wait_proc && process_output_displayed_recently ();
++		      if (!output_not_displayed)
++			redisplay_process_output ();
++		    }
+ 		}
+ 	      else if (nread == -1 && would_block (errno))
+ 		;
+@@ -6205,6 +6247,9 @@ wait_reading_process_output (intmax_t time_limit, int nsecs, int read_kbd,
+ 	}			/* End for each file descriptor.  */
+     }				/* End while exit conditions not met.  */
+ 
++  if (output_not_displayed)
++    redisplay_process_output ();
++
+   unbind_to (count, Qnil);
+ 
+   /* If calling from keyboard input, do not quit
+@@ -9070,6 +9115,16 @@ On GNU/Linux systems, the value should not exceed
+ /proc/sys/fs/pipe-max-size.  See pipe(7) manpage for details.  */);
+   read_process_output_max = 65536;
+ 
++  DEFVAR_LISP ("process-output-redisplay-interval",
++	       Vprocess_output_redisplay_interval,
++	       doc: /* Seconds between two redisplays while a process prints a lot.
++Emacs reads the output of a process in small parts.  The first part shows
++at once.  While more parts follow, Emacs shows them together after this
++time, or as soon as the process pauses.
++If the value is nil or zero, a redisplay follows each part.  This makes
++the output of programs that print a lot much slower.  */);
++  Vprocess_output_redisplay_interval = make_float (0.03);
++
+   DEFVAR_BOOL ("fast-read-process-output", fast_read_process_output,
+ 	       doc: /* Non-nil to optimize the insertion of process output.
+ We skip calling `internal-default-process-filter' and don't allocate
+diff --git a/test/misc/test-personal-defaults.el b/test/misc/test-personal-defaults.el
+index c506865..8c4dfc2 100644
+--- a/test/misc/test-personal-defaults.el
++++ b/test/misc/test-personal-defaults.el
+@@ -281,6 +281,39 @@ The new Emacs runs in a terminal of its own."
+               (list which-key-mode shown)))
+           '(t t))))
+ 
++(ert-deftest personal-defaults-process-output-redisplay ()
++  "The parts of a long output share redisplays, and the end always shows."
++  (skip-unless (executable-find "seq"))
++  (let ((form
++         '(let ((process-output-redisplay-interval interval)
++                (redisplays 0) (parts 0) shown process)
++            (switch-to-buffer "output")
++            (add-hook 'pre-redisplay-functions
++                      (lambda (_window)
++                        (setq redisplays (1+ redisplays)
++                              shown (buffer-size))))
++            (setq process (make-process
++                           :name "seq" :buffer (current-buffer)
++                           :command '("seq" "100000")
++                           :connection-type 'pty :sentinel #'ignore
++                           :filter (lambda (process string)
++                                     (setq parts (1+ parts))
++                                     (internal-default-process-filter
++                                      process string))))
++            (while (process-live-p process) (sit-for 1))
++            (list parts redisplays (= shown (buffer-size))))))
++    (pcase-let ((`(,parts ,redisplays ,all-shown)
++                 (personal-defaults--in-new-emacs
++                  `(let ((interval 10)) ,form))))
++      (should (> parts 20))
++      (should (< redisplays (/ parts 2)))
++      (should all-shown))
++    (pcase-let ((`(,parts ,redisplays ,all-shown)
++                 (personal-defaults--in-new-emacs
++                  `(let ((interval nil)) ,form))))
++      (should (>= redisplays parts))
++      (should all-shown))))
++
+ (ert-deftest personal-defaults-header-bar ()
+   "New windows have a header bar with a menu button and a short title."
+   (skip-unless (featurep 'pgtk))

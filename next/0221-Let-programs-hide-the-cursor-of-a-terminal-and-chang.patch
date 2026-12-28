@@ -1,0 +1,203 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Brett Gilio <194427610+collide2954@users.noreply.github.com>
+Date: Mon, 28 Dec 2026 18:59:55 +0000
+Subject: [PATCH 221/229] Let programs hide the cursor of a terminal and change
+ its shape
+
+
+diff --git a/doc/emacs/misc.texi b/doc/emacs/misc.texi
+index 7db3d92..8654af6 100644
+--- a/doc/emacs/misc.texi
++++ b/doc/emacs/misc.texi
+@@ -1454,7 +1454,8 @@ VT100-style escape sequences, which are accepted by most modern
+ terminals, including @command{xterm}.  (Hence, you can actually run
+ Emacs inside an Emacs Term window.)  It also handles the sequences of
+ @command{xterm} that many full-screen programs send to every terminal,
+-such as those for the alternate screen and for line drawing.
++such as those for the alternate screen and for line drawing.  In char
++mode, a program can hide the cursor or change its shape.
+ 
+   The @code{term} face specifies the default appearance of text
+ in the terminal emulator (the default is the same appearance as the
+diff --git a/lisp/term.el b/lisp/term.el
+index d9bbde6..69028ba 100644
+--- a/lisp/term.el
++++ b/lisp/term.el
+@@ -381,6 +381,12 @@ are not allowed.")
+ The alternate screen has a saved cursor of its own.")
+ (defvar-local term--origin-mode nil
+   "Non-nil if programs count the lines from the top of the scroll region.")
++(defvar-local term--cursor-hidden nil
++  "Non-nil if the program hides the cursor.")
++
++(defvar-local term--cursor-shape nil
++  "The shape of the cursor that the program wants, as in `cursor-type'.")
++
+ (defvar-local term--charsets nil
+   "The character sets of the terminal, as a list (SHIFTED G0 G1).
+ G0 and G1 are non-nil if that set draws lines.  G1 is in use if SHIFTED is
+@@ -1530,6 +1536,7 @@ intervention from Emacs, except for the escape character (usually \\`C-c')."
+   (when (term-in-line-mode)
+     (setq term-old-mode-map (current-local-map))
+     (use-local-map term-raw-map)
++    (term--update-cursor)
+ 
+     ;; Don't allow changes to the buffer or to point which are not
+     ;; caused by the process filter.
+@@ -1560,6 +1567,7 @@ you type \\[term-send-input] which sends the current line to the inferior."
+     (remove-hook 'pre-command-hook #'term-set-goto-process-mark t)
+     (remove-hook 'post-command-hook #'term-goto-process-mark-maybe t)
+     (use-local-map term-old-mode-map)
++    (term--update-cursor)
+     (term-update-mode-line)))
+ 
+ (defun term-line-mode-buffer-read-only-update ()
+@@ -1705,6 +1713,7 @@ The main purpose is to get rid of the local keymap."
+           ;; and hack its mode line.
+           ;; Get rid of local keymap.
+           (use-local-map nil)
++          (term--update-cursor)
+           (term-handle-exit (process-name proc) msg)
+           ;; Since the buffer and mode line will show that the
+           ;; process is dead, we can delete it now.  Otherwise it
+@@ -3267,7 +3276,10 @@ Both halves become spaces, so that text can go in at the cursor."
+         term-auto-margins t
+         term--origin-mode nil
+         term--charsets nil
+-        term-saved-cursor nil))
++        term-saved-cursor nil
++        term--cursor-hidden nil
++        term--cursor-shape nil)
++  (term--update-cursor))
+ 
+ (defun term--fill-screen ()
+   "Fill the screen with the letter E, and move the cursor home."
+@@ -3504,6 +3516,14 @@ can also end in the middle of the terminator."
+                        ((not (eq ctl-params-end (1- ctl-end)))
+                         (pcase (substring str ctl-params-end ctl-end)
+                           ("!p" (term--soft-reset))
++                          ;; \E[Ps q - Set the shape of the cursor (terminfo: Ss)
++                          (" q"
++                           (setq term--cursor-shape
++                                 (pcase (string-to-number ctl-params)
++                                   ((or 1 2) 'box)
++                                   ((or 3 4) '(hbar . 2))
++                                   ((or 5 6) '(bar . 2))))
++                           (term--update-cursor))
+                           ;; \E[Ps$p, \E[?Ps$p - Report the state of a mode
+                           ("$p" (term--report-mode proc ctl-params))))
+                        ((eq (aref str (1- ctl-end)) ?b)
+@@ -3775,7 +3795,10 @@ option is enabled.  See `term-set-goto-process-mark'."
+   (setq term-auto-margins t)
+   (setq term--origin-mode nil)
+   (setq term--charsets nil)
+-  (setq term-saved-cursor nil))
++  (setq term-saved-cursor nil)
++  (setq term--cursor-hidden nil)
++  (setq term--cursor-shape nil)
++  (term--update-cursor))
+ 
+ (defun term--color-as-hex (for-foreground)
+   "Return the current ANSI color as a hexadecimal color string.
+@@ -3981,6 +4004,7 @@ MODE is a string, a number with a \"?\" before it for a private mode."
+                     ("4" term-insert-mode)
+                     ("?6" term--origin-mode)
+                     ("?7" term-auto-margins)
++                    ("?25" (not term--cursor-hidden))
+                     ((or "?47" "?1047" "?1049")
+                      (term-using-alternate-sub-buffer))
+                     (_ 'unknown))
+@@ -3988,6 +4012,29 @@ MODE is a string, a number with a \"?\" before it for a private mode."
+              ('nil 2)
+              (_ 1)))))
+ 
++(defvar-local term--user-cursor-type nil
++  "The value of `cursor-type' before the program changed it, in a list.
++If the buffer had no value of its own, this is t.  If the program didn't
++change the cursor, this is nil.")
++
++(defun term--update-cursor ()
++  "Show the cursor as the program wants it in char mode.
++Otherwise the cursor belongs to the user."
++  (cond
++   ((and (term-in-char-mode)
++         (or term--cursor-hidden term--cursor-shape))
++    (unless term--user-cursor-type
++      (setq term--user-cursor-type
++            (if (local-variable-p 'cursor-type) (list cursor-type) t)))
++    ;; While the program hides the cursor, its shape doesn't matter.
++    (setq cursor-type (cond (term--cursor-hidden nil)
++                            (t term--cursor-shape))))
++   (term--user-cursor-type
++    (if (consp term--user-cursor-type)
++        (setq cursor-type (car term--user-cursor-type))
++      (kill-local-variable 'cursor-type))
++    (setq term--user-cursor-type nil))))
++
+ (defun term--set-mode (mode private on)
+   "Turn MODE on if ON is non-nil, otherwise off.
+ If PRIVATE is non-nil, MODE is one of the private modes of DEC and xterm."
+@@ -3999,6 +4046,9 @@ If PRIVATE is non-nil, MODE is one of the private modes of DEC and xterm."
+      (term--move-cursor 1 1))
+     ((and 7 (guard private)) ;; (terminfo: smam, rmam)
+      (setq term-auto-margins on))
++    ((and 25 (guard private)) ;; (terminfo: civis, cnorm)
++     (setq term--cursor-hidden (not on))
++     (term--update-cursor))
+     ;; The versions that are not private were in the terminfo file of
+     ;; older versions of Emacs, which another computer can still have.
+     ((and 47 (guard (not private)))
+diff --git a/test/misc/test-terminal.el b/test/misc/test-terminal.el
+index 401b893..600673c 100644
+--- a/test/misc/test-terminal.el
++++ b/test/misc/test-terminal.el
+@@ -388,6 +388,49 @@ says what the rest of the line looks like."
+   (test-terminal--run '("\e[?7" "$p") #'ignore)
+   (should (equal test-terminal--sent "\e[?7;1$y")))
+ 
++(ert-deftest test-terminal-cursor-of-the-program ()
++  "A program can hide the cursor and change its shape."
++  (pcase-dolist
++      (`(,output ,type)
++       '(("\e[?25l" nil)
++         ("\e[?25l\e[?25h" t)
++         ("\e[6 q" (bar . 2))
++         ("\e[4 q" (hbar . 2))
++         ("\e[2 q" box)
++         ("\e[6 q\e[ q" t)
++         ("\e[6 q\e[0 q" t)
++         ("\e[6 q\e[?25l" nil)
++         ("\e[6 q\e[?25l\e[?25h" (bar . 2))
++         ("\e[6 q\e[?25l\ec" t)
++         ("\e[6 q\e[?25l\e[!p" t)))
++    (ert-info ((prin1-to-string output) :prefix "Output: ")
++      (test-terminal--run
++       output
++       (lambda ()
++         (should (equal cursor-type type))))))
++  (test-terminal--run "\e[?25l\e[?25$p" #'ignore)
++  (should (equal test-terminal--sent "\e[?25;2$y"))
++  ;; In line mode and after the end of the program, the cursor belongs
++  ;; to the user.
++  (test-terminal--run
++   "\e[?25l"
++   (lambda ()
++     (term-line-mode)
++     (should (eq cursor-type t))
++     (should-not (local-variable-p 'cursor-type))
++     (setq cursor-type 'hollow)
++     (term-char-mode)
++     (should-not cursor-type)
++     (term-line-mode)
++     (should (eq cursor-type 'hollow))
++     (term-char-mode)
++     (let ((process (get-buffer-process (current-buffer))))
++       (set-process-sentinel process #'term-sentinel)
++       (delete-process process)
++       (while (get-buffer-process (current-buffer))
++         (accept-process-output nil 0.01)))
++     (should (eq cursor-type 'hollow)))))
++
+ (provide 'test-terminal)
+ 
+ ;;; test-terminal.el ends here

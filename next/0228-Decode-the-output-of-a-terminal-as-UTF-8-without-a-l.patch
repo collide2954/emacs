@@ -1,0 +1,119 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Brett Gilio <194427610+collide2954@users.noreply.github.com>
+Date: Mon, 28 Dec 2026 19:50:15 +0000
+Subject: [PATCH 228/229] Decode the output of a terminal as UTF-8 without a
+ locale
+
+In an Emacs without a locale that names an encoding, each byte of the
+other characters took up four columns, lines became longer than the
+terminal, and an error stopped the output.
+
+* lisp/term.el (term--decode): New function.
+(term-emulate-terminal): Use it.
+(term--repeated-character): Encode as UTF-8 without a locale.
+(term--fitting-length): Never return a negative length.
+* test/misc/test-terminal.el (test-terminal-without-locale): New test.
+
+diff --git a/lisp/term.el b/lisp/term.el
+index c036e2a..5d74580 100644
+--- a/lisp/term.el
++++ b/lisp/term.el
+@@ -3074,6 +3074,11 @@ If they are erased text with a background color, the newline has it."
+     (term-move-to-column
+      (max 0 (+ (min (term-current-column) last) delta)))))
+ 
++(defun term--decode (string)
++  "Decode STRING, a part of the output of a program.
++Without a locale that names an encoding, use UTF-8."
++  (decode-coding-string string (or locale-coding-system 'utf-8-unix) t))
++
+ ;; A terminal counts the columns of each character on its own.  So these
+ ;; functions add up the widths of the characters, and don't use
+ ;; `string-width', which knows that some characters are shown as one.
+@@ -3089,7 +3094,7 @@ If they are erased text with a background color, the newline has it."
+ Characters without a width of their own, such as combining accents,
+ count with the character before them."
+   (if (= (string-bytes string) (length string)) ; Only ASCII.
+-      (min columns (length string))
++      (max 0 (min columns (length string)))
+     (let ((i 0) (width 0) (end (length string)))
+       (while (and (< i end)
+                   (<= (incf width (char-width (aref string i))) columns))
+@@ -3281,7 +3286,7 @@ Both halves become spaces, so that text can go in at the cursor."
+        (make-string (min (max 1 (string-to-number params))
+                          (* term-width term-height))
+                     term--last-character)
+-       locale-coding-system t)
++       (or locale-coding-system 'utf-8-unix) t)
+     ""))
+ 
+ (defun term--save-cursor ()
+@@ -3439,9 +3444,7 @@ can also end in the middle of the terminator."
+                   ;; counting characters, to avoid garbling of certain
+                   ;; multibyte characters (bug#1006).
+                   (setq decoded-substring
+-                        (decode-coding-string
+-                         (substring str i funny)
+-                         locale-coding-system t))
++                        (term--decode (substring str i funny)))
+                   (when (nth (if (car term--charsets) 2 1) term--charsets)
+                     (setq decoded-substring
+                           (term--draw-lines decoded-substring)))
+@@ -3572,12 +3575,11 @@ can also end in the middle of the terminator."
+                    (beep t))
+                   (?\032            ; Emacs specific control sequence.
+                    (funcall term-command-function
+-                            (decode-coding-string
++                            (term--decode
+                              (substring str (1+ i)
+                                         (- ctl-end
+                                            (if (eq (aref str (- ctl-end 2)) ?\r)
+-                                               2 1)))
+-                             locale-coding-system t)))
++                                               2 1))))))
+                   (?\e
+                    (pcase (aref str (1+ i))
+                      (?\[
+@@ -3642,9 +3644,8 @@ can also end in the middle of the terminator."
+                               (with-demoted-errors "term OSC error: %S"
+                                 (funcall
+                                  func code
+-                                 (decode-coding-string
+-                                  (substring seq-str text-start end-mark)
+-                                  locale-coding-system t)))))
++                                 (term--decode
++                                  (substring seq-str text-start end-mark))))))
+                           (when (and (not end-mark)
+                                      (term--string-goes-on-p str i ctl-end))
+                             ;; Continue ignoring until the end marker.
+diff --git a/test/misc/test-terminal.el b/test/misc/test-terminal.el
+index 542c896..346dfa6 100644
+--- a/test/misc/test-terminal.el
++++ b/test/misc/test-terminal.el
+@@ -640,6 +640,26 @@ says what the rest of the line looks like."
+   (should (equal (test-terminal--screen "ab漢\b\e[K") '(3 0 "ab")))
+   (should (equal (test-terminal--screen "ab漢\b\e[J") '(3 0 "ab"))))
+ 
++(ert-deftest test-terminal-without-locale ()
++  "Without a locale that names an encoding, output is UTF-8."
++  (let ((process (start-process "test-terminal" nil "sleep" "100"))
++        (locale-coding-system nil))
++    (unwind-protect
++        (with-temp-buffer
++          (term-mode)
++          (set-process-query-on-exit-flag process nil)
++          (set-process-buffer process (current-buffer))
++          (set-marker (process-mark process) (point-max))
++          (setq term-width 40 term-height 10)
++          (term--reset-scroll-region)
++          (term-emulate-terminal
++           process (encode-coding-string
++                    (concat (make-string 37 ?─) "\e[b漢é\e[1;39H│")
++                    'utf-8-unix))
++          (should (equal (buffer-string)
++                         (concat (make-string 38 ?─) "│ \né"))))
++      (delete-process process))))
++
+ (provide 'test-terminal)
+ 
+ ;;; test-terminal.el ends here

@@ -1,0 +1,238 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Brett Gilio <194427610+collide2954@users.noreply.github.com>
+Date: Mon, 28 Dec 2026 18:33:43 +0000
+Subject: [PATCH 214/229] Wrap wide characters by columns in a terminal
+
+
+diff --git a/lisp/term.el b/lisp/term.el
+index 791631f..2dfa914 100644
+--- a/lisp/term.el
++++ b/lisp/term.el
+@@ -2957,6 +2957,53 @@ See `term-prompt-regexp'."
+   (term-move-to-column
+    (max 0 (+ (term-current-column) delta))))
+ 
++;; A terminal counts the columns of each character on its own.  So these
++;; functions add up the widths of the characters, and don't use
++;; `string-width', which knows that some characters are shown as one.
++
++(defun term--string-width (string)
++  "Return the number of columns that STRING takes up in a terminal."
++  (if (= (string-bytes string) (length string)) ; Only ASCII.
++      (length string)
++    (cl-loop for char across string sum (char-width char))))
++
++(defun term--fitting-length (string columns)
++  "Return how many characters of STRING fit in COLUMNS.
++Characters without a width of their own, such as combining accents,
++count with the character before them."
++  (if (= (string-bytes string) (length string)) ; Only ASCII.
++      (min columns (length string))
++    (let ((i 0) (width 0) (end (length string)))
++      (while (and (< i end)
++                  (<= (incf width (char-width (aref string i))) columns))
++        (incf i))
++      i)))
++
++(defun term--delete-columns (count)
++  "Delete the text in the COUNT columns after point.
++If that ends inside a wide character, put a space in the place of the
++half that stays."
++  (let ((start (point))
++        (column (+ (current-column) count)))
++    (move-to-column column)
++    (let ((extra (- (current-column) column)))
++      ;; Characters without a width belong to the deleted character.
++      (while (and (not (eolp)) (zerop (char-width (following-char))))
++        (forward-char))
++      (delete-region start (point))
++      (when (> extra 0)
++        (save-excursion (term-insert-char ?\s extra))))))
++
++(defun term--split-wide-character ()
++  "If the cursor is on the right half of a wide character, replace it.
++Both halves become spaces, so that text can go in at the cursor."
++  (let ((extra (- (current-column) (term-current-column))))
++    (when (and (> extra 0) (not (bolp)))
++      (let ((width (char-width (preceding-char))))
++        (delete-char -1)
++        (term-insert-char ?\s width)
++        (backward-char extra)))))
++
+ ;; Insert COUNT copies of CHAR in the default face.
+ (defun term-insert-char (char count)
+   (let ((old-point (point)))
+@@ -3167,13 +3214,24 @@ See `term-prompt-regexp'."
+                   ;; Insert a string, check how many columns
+                   ;; we moved, then delete that many columns
+                   ;; following point if not eob nor insert-mode.
++                  (term--split-wide-character)
+                   (let ((old-column (term-horizontal-column))
+                         (old-point (point))
+                         columns)
+                     (unless term-suppress-hard-newline
+-                      (while (> (+ (length decoded-substring) old-column)
++                      (while (> (+ (term--string-width decoded-substring)
++                                   old-column)
+                                 term-width)
+-                        (let* ((here-length (- term-width old-column))
++                        (let* ((here-length
++                                (term--fitting-length
++                                 decoded-substring (- term-width old-column)))
++                               ;; In a terminal that is too narrow for a
++                               ;; wide character, go on all the same.
++                               (here-length (if (and (zerop here-length)
++                                                     (or (zerop old-column)
++                                                         (not term-auto-margins)))
++                                                1
++                                              here-length))
+                                (to-insert (substring decoded-substring 0 here-length)))
+                           (setf decoded-substring (substring decoded-substring here-length))
+                           (insert to-insert)
+@@ -3195,10 +3253,8 @@ See `term-prompt-regexp'."
+                     (setq term-current-column (current-column)
+                           columns (- term-current-column old-column))
+                     (when (not (or (eobp) term-insert-mode))
+-                      (let ((pos (point)))
+-                        (term-move-columns columns)
+-                        (delete-region pos (point))
+-                        (setq term-current-column nil)))
++                      (term--delete-columns columns)
++                      (setq term-current-column nil))
+                     ;; In insert mode if the current line
+                     ;; has become too long it needs to be
+                     ;; chopped off.
+@@ -3206,8 +3262,10 @@ See `term-prompt-regexp'."
+                       (let ((pos (point)))
+                         (end-of-line)
+                         (when (> (current-column) term-width)
+-                          (delete-region (- (point) (- (current-column) term-width))
+-                                         (point)))
++                          (move-to-column term-width)
++                          (when (> (current-column) term-width)
++                            (backward-char))
++                          (delete-region (point) (line-end-position)))
+                         (goto-char pos)))
+ 
+                     (put-text-property old-point (point)
+@@ -4165,8 +4223,8 @@ if KIND is 1, erase from home to point; else erase from home to point-max."
+     (term-vertical-motion 1)
+     (term-unwrap-line)
+     (goto-char save-point)
+-    (move-to-column (+ (term-current-column) count) t)
+-    (delete-region save-point (point))))
++    (term--split-wide-character)
++    (term--delete-columns count)))
+ 
+ ;; Insert COUNT spaces after point, but do not change any of
+ ;; following screen lines.  Hence we may have to delete characters
+diff --git a/test/misc/test-terminal.el b/test/misc/test-terminal.el
+new file mode 100644
+index 0000000..8d62a3e
+--- /dev/null
++++ b/test/misc/test-terminal.el
+@@ -0,0 +1,104 @@
++;;; test-terminal.el --- tests for the terminal of this fork  -*- lexical-binding: t -*-
++
++;; Copyright (C) 2026 Brett Gilio
++
++;; This program is free software: you can redistribute it and/or modify
++;; it under the terms of the GNU General Public License as published by
++;; the Free Software Foundation, either version 3 of the License, or
++;; (at your option) any later version.
++
++;; This program is distributed in the hope that it will be useful,
++;; but WITHOUT ANY WARRANTY; without even the implied warranty of
++;; MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE.  See the
++;; GNU General Public License for more details.
++
++;; You should have received a copy of the GNU General Public License
++;; along with this program.  If not, see <https://www.gnu.org/licenses/>.
++
++;;; Commentary:
++
++;; Each test sends some output to a terminal and compares the screen
++;; with what xterm shows for the same output.
++
++;;; Code:
++
++(require 'ert)
++(require 'cl-lib)
++(require 'term)
++
++(defvar test-terminal--sent nil
++  "What the terminal sent to the program in the last test.")
++
++(defun test-terminal--run (output function)
++  "Show OUTPUT in a terminal with 10 lines of 40 columns, then call FUNCTION.
++OUTPUT is a string, or a list of strings that arrive one by one.
++FUNCTION runs in the buffer of the terminal."
++  (let ((locale-coding-system 'utf-8-unix)
++        (process (start-process "test-terminal" nil "sleep" "100")))
++    (setq test-terminal--sent "")
++    (unwind-protect
++        (with-temp-buffer
++          (term-mode)
++          (set-process-query-on-exit-flag process nil)
++          (set-process-buffer process (current-buffer))
++          (set-marker (process-mark process) (point-max))
++          (goto-char (point-max))
++          (set-marker term-home-marker (point))
++          (setq term-width 40 term-height 10)
++          (term--reset-scroll-region)
++          (term-char-mode)
++          (cl-letf (((symbol-function 'process-send-string)
++                     (lambda (_process string)
++                       (setq test-terminal--sent
++                             (concat test-terminal--sent string)))))
++            (dolist (part (ensure-list output))
++              (term-emulate-terminal
++               process (encode-coding-string part 'utf-8-unix)))
++            (goto-char (process-mark process))
++            (funcall function)))
++      (delete-process process))))
++
++(defun test-terminal--screen (output)
++  "Return the screen after OUTPUT, as (COLUMN ROW LINE...).
++COLUMN and ROW are the place of the cursor.  Spaces at the end of a line
++and empty lines at the end of the screen don't count."
++  (test-terminal--run
++   output
++   (lambda ()
++     (let ((row (term-current-row))
++           (column (term-horizontal-column))
++           (lines (mapcar #'string-trim-right
++                          (split-string (buffer-substring-no-properties
++                                         term-home-marker (point-max))
++                                        "\n"))))
++       (while (equal (car (last lines)) "")
++         (setq lines (butlast lines)))
++       `(,column ,row ,@lines)))))
++
++(ert-deftest test-terminal-wide-characters ()
++  "Lines wrap by columns, not by characters."
++  (let ((line (make-string 39 ?a)))
++    ;; A wide character that doesn't fit goes to the next line.
++    (should (equal (test-terminal--screen (concat line "漢字 end"))
++                   `(8 1 ,line "漢字 end")))
++    (should (equal (test-terminal--screen (concat line "🎉 party"))
++                   `(8 1 ,line "🎉 party")))
++    ;; An accent belongs to the character before it.
++    (should (equal (test-terminal--screen (concat line "e\u0301xyz"))
++                   `(3 1 ,(concat line "e\u0301") "xyz"))))
++  (should (equal (test-terminal--screen (concat (make-string 30 ?漢) "!"))
++                 `(21 1 ,(make-string 20 ?漢)
++                      ,(concat (make-string 10 ?漢) "!"))))
++  (let ((accents (mapconcat #'identity (make-list 30 "e\u0301"))))
++    (should (equal (test-terminal--screen accents) `(30 0 ,accents)))))
++
++(ert-deftest test-terminal-overwrite-wide-characters ()
++  "Writing over one half of a wide character leaves a space."
++  (should (equal (test-terminal--screen "漢字漢字\rabc") '(3 0 "abc 漢字")))
++  (should (equal (test-terminal--screen "漢字\e[1;2Hx") '(2 0 " x字")))
++  (should (equal (test-terminal--screen "abcdefgh\r漢") '(2 0 "漢cdefgh")))
++  (should (equal (test-terminal--screen "漢字abc\r\e[3Pz") '(1 0 "zabc"))))
++
++(provide 'test-terminal)
++
++;;; test-terminal.el ends here

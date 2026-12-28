@@ -1,0 +1,138 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Brett Gilio <194427610+collide2954@users.noreply.github.com>
+Date: Mon, 28 Dec 2026 18:59:25 +0000
+Subject: [PATCH 220/229] Answer programs that ask what a terminal can do
+
+
+diff --git a/lisp/term.el b/lisp/term.el
+index 88f09a2..d9bbde6 100644
+--- a/lisp/term.el
++++ b/lisp/term.el
+@@ -3503,7 +3503,9 @@ can also end in the middle of the terminator."
+                        ;; The few that we know with other bytes before it
+                        ((not (eq ctl-params-end (1- ctl-end)))
+                         (pcase (substring str ctl-params-end ctl-end)
+-                          ("!p" (term--soft-reset))))
++                          ("!p" (term--soft-reset))
++                          ;; \E[Ps$p, \E[?Ps$p - Report the state of a mode
++                          ("$p" (term--report-mode proc ctl-params))))
+                        ((eq (aref str (1- ctl-end)) ?b)
+                         ;; Repeat the last character.  Put the text in
+                         ;; the place of the sequence, to print it next.
+@@ -3948,6 +3950,44 @@ numbers, these numbers are a list inside of it."
+     (term-goto (min bottom (+ top (1- (max 1 row))))
+                (1- (max 1 (min column term-width))))))
+ 
++(defun term--report (proc char param private)
++  "Answer a question that the program of PROC asked about the terminal.
++CHAR, PARAM and PRIVATE are the last character, the first number and the
++mark before it, if any, of the control sequence."
++  (when-let*
++      ((answer
++        (pcase (list char private param)
++          ;; What kind of terminal this is: the same answers as xterm.
++          ('(?c nil 0) "\e[?1;2c")
++          ('(?c ?> 0) "\e[>0;276;0c")
++          ;; If the terminal works.
++          ('(?n nil 5) "\e[0n")
++          ;; Where the cursor is (terminfo: u6).
++          ((and `(?n ,_ 6) (guard (memq private '(nil ??))))
++           (format "\e[%s%d;%dR"
++                   (if private "?" "")
++                   (- (1+ (term-current-row))
++                      (if term--origin-mode term-scroll-start 0))
++                   (min term-width (1+ (term-horizontal-column))))))))
++    (process-send-string proc answer)))
++
++(defun term--report-mode (proc mode)
++  "Tell the program of PROC if MODE is on.
++MODE is a string, a number with a \"?\" before it for a private mode."
++  (process-send-string
++   proc
++   (format "\e[%s;%d$y" mode
++           (pcase (pcase mode
++                    ("4" term-insert-mode)
++                    ("?6" term--origin-mode)
++                    ("?7" term-auto-margins)
++                    ((or "?47" "?1047" "?1049")
++                     (term-using-alternate-sub-buffer))
++                    (_ 'unknown))
++             ('unknown 0)
++             ('nil 2)
++             (_ 1)))))
++
+ (defun term--set-mode (mode private on)
+   "Turn MODE on if ON is non-nil, otherwise off.
+ If PRIVATE is non-nil, MODE is one of the private modes of DEC and xterm."
+@@ -3984,6 +4024,9 @@ If PRIVATE is non-nil, MODE is one of the private modes of DEC and xterm."
+   (unless (eq char ?m)
+     (term-handle-deferred-scroll))
+   (cond
++   ;; \E[c, \E[n - Report something about the terminal (terminfo: u7)
++   ((memq char '(?c ?n))
++    (term--report proc char (car params) private))
+    ((and private (not (and (eq private ??) (memq char '(?h ?l)))))
+     ;; Recognize private capabilities only for mode entry and exit
+     nil)
+@@ -4097,14 +4140,6 @@ If PRIVATE is non-nil, MODE is one of the private modes of DEC and xterm."
+    ((eq char ?m)
+     (term--handle-colors-list params))
+ 
+-   ;; \E[6n - Report cursor position (terminfo: u7)
+-   ((eq char ?n)
+-    (term-handle-deferred-scroll)
+-    (process-send-string proc
+-			 ;; (terminfo: u6)
+-			 (format "\e[%s;%sR"
+-				 (1+ (term-current-row))
+-				 (1+ (term-horizontal-column)))))
+    ;; \E[r - Set scrolling region (terminfo: csr)
+    ((eq char ?r)
+     (term-set-scroll-region
+diff --git a/test/misc/test-terminal.el b/test/misc/test-terminal.el
+index fea91b5..401b893 100644
+--- a/test/misc/test-terminal.el
++++ b/test/misc/test-terminal.el
+@@ -352,6 +352,42 @@ says what the rest of the line looks like."
+     (should-not (test-terminal--face (concat red "\e[2K\e[mtext")
+                                      :background))))
+ 
++(ert-deftest test-terminal-answers ()
++  "Programs that ask about the terminal get the answers of xterm."
++  (pcase-dolist
++      (`(,output ,answer)
++       '(;; The kind of terminal.
++         ("\e[c" "\e[?1;2c")
++         ("\e[0c" "\e[?1;2c")
++         ("\e[>c" "\e[>0;276;0c")
++         ("\e[=c" "")
++         ;; Its state, and the place of the cursor.
++         ("\e[5n" "\e[0n")
++         ("\e[6n" "\e[1;1R")
++         ("one\r\ntwo\e[6n" "\e[2;4R")
++         ("one\r\ntwo\e[?6n" "\e[?2;4R")
++         ("\e[3;7r\e[?6h\e[2;2H\e[6n" "\e[2;2R")
++         ("\e[7n" "")
++         ;; Modes: 1 is on, 2 is off, 0 is unknown.
++         ("\e[4$p" "\e[4;2$y")
++         ("\e[4h\e[4$p" "\e[4;1$y")
++         ("\e[?7$p" "\e[?7;1$y")
++         ("\e[?7l\e[?7$p" "\e[?7;2$y")
++         ("\e[?6h\e[?6$p" "\e[?6;1$y")
++         ("\e[?1049$p" "\e[?1049;2$y")
++         ("\e[?1049h\e[?1049$p" "\e[?1049;1$y")
++         ("\e[?9999$p" "\e[?9999;0$y")
++         ;; Several questions get their answers in the same order.
++         ("\e[?7$p\e[>c\e[c" "\e[?7;1$y\e[>0;276;0c\e[?1;2c")
++         ;; What Term doesn't know stays without an answer.
++         ("\e[?u\e[>q\eP+q544e\e\\\e]11;?\e\\" "")))
++    (ert-info ((prin1-to-string output) :prefix "Output: ")
++      (test-terminal--run output #'ignore)
++      (should (equal test-terminal--sent answer))))
++  ;; A question in two parts.
++  (test-terminal--run '("\e[?7" "$p") #'ignore)
++  (should (equal test-terminal--sent "\e[?7;1$y")))
++
+ (provide 'test-terminal)
+ 
+ ;;; test-terminal.el ends here
