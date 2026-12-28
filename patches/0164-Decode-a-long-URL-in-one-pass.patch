@@ -1,0 +1,69 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Brett Gilio <194427610+collide2954@users.noreply.github.com>
+Date: Mon, 28 Dec 2026 05:21:06 +0000
+Subject: [PATCH] Decode a long URL in one pass
+
+For each encoded character, url-unhex-string copied the full rest of the
+string.
+
+* lisp/url/url-util.el (url-unhex-string): Collect the parts, and join
+them once.
+* test/lisp/url/url-util-tests.el (url-unhex-string-tests): Test line
+breaks, characters outside ASCII and nil.
+
+diff --git a/lisp/url/url-util.el b/lisp/url/url-util.el
+index fb70d55..b5582c2 100644
+--- a/lisp/url/url-util.el
++++ b/lisp/url/url-util.el
+@@ -280,23 +280,22 @@ forbidden in URL encoding.
+ The resulting string in general requires decoding using an
+ appropriate coding-system; see `decode-coding-string'."
+   (setq str (or str ""))
+-  (let ((tmp "")
++  (let ((parts nil)
++        (pos 0)
+ 	(case-fold-search t))
+-    (while (string-match "%[0-9a-f][0-9a-f]" str)
++    (while (string-match "%[0-9a-f][0-9a-f]" str pos)
+       (let* ((start (match-beginning 0))
+ 	     (ch1 (url-unhex (elt str (+ start 1))))
+ 	     (code (+ (* 16 ch1)
+ 		      (url-unhex (elt str (+ start 2))))))
+-	(setq tmp (concat
+-		   tmp (substring str 0 start)
+-		   (cond
+-		    (allow-newlines
+-		     (byte-to-string code))
+-		    ((or (= code ?\n) (= code ?\r))
+-		     " ")
+-		    (t (byte-to-string code))))
+-	      str (substring str (match-end 0)))))
+-    (concat tmp str)))
++        (push (substring str pos start) parts)
++        (push (if (and (memq code '(?\n ?\r)) (not allow-newlines))
++                  " "
++                (byte-to-string code))
++              parts)
++        (setq pos (match-end 0))))
++    (push (substring str pos) parts)
++    (apply #'concat (nreverse parts))))
+ 
+ (defvar url-unreserved-chars
+   '(?a ?b ?c ?d ?e ?f ?g ?h ?i ?j ?k ?l ?m ?n ?o ?p ?q ?r ?s ?t ?u ?v ?w ?x ?y ?z
+diff --git a/test/lisp/url/url-util-tests.el b/test/lisp/url/url-util-tests.el
+index 8435a2e..70bbe1c 100644
+--- a/test/lisp/url/url-util-tests.el
++++ b/test/lisp/url/url-util-tests.el
+@@ -58,7 +58,11 @@
+   (should (equal (url-unhex-string "%20%21%23%24%25%26%27%28%29%2A")
+                  " !#$%&'()*"))
+   (should (equal (url-unhex-string "%2B%2C%2F%3A%3B%3D%3F%40%5B%5D")
+-                 "+,/:;=?@[]")))
++                 "+,/:;=?@[]"))
++  (should (equal (url-unhex-string "a%0ab%0D%zz%") "a b %zz%"))
++  (should (equal (url-unhex-string "a%0ab%0D%zz%" t) "a\nb\r%zz%"))
++  (should (equal (url-unhex-string "ç%20漢%41") "ç 漢A"))
++  (should (equal (url-unhex-string nil) "")))
+ 
+ (ert-deftest url-hexify-string-tests ()
+   (should (equal (url-hexify-string "foo bar")

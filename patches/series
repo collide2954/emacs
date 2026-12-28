@@ -107,3 +107,16 @@
 0150-Let-undo-restore-a-comment-that-uncomment-region-cut.patch
 0151-Don-t-write-past-the-saved-groups-of-a-POSIX-search.patch
 0152-Add-a-GNOME-header-bar-with-a-menu-button.patch
+0153-Cache-resolved-tree-sitter-languages-bug-81334.patch
+0154-More-efficient-tree-sitter-grammar-probe-function-bu.patch
+0155-Speed-up-flex-completion-when-many-candidates-don-t-.patch
+0156-Make-keep-lines-faster-when-lines-have-many-matches.patch
+0157-Eglot-speed-up-subdirectory-scan-for-file-watches.patch
+0158-Speed-up-log-view-restore-marks.patch
+0159-Avoid-slow-process-calls-for-completion-metadata-in-.patch
+0160-Find-docstrings-in-Python-without-a-walk-over-all-si.patch
+0161-Remember-which-tree-sitter-queries-a-grammar-accepts.patch
+0162-Use-a-hash-table-for-sets-in-seq.el.patch
+0163-Use-a-hash-table-for-long-lists-in-cl-seq.el.patch
+0164-Decode-a-long-URL-in-one-pass.patch
+0165-Collect-garbage-after-16-MB-of-new-data-instead-of-0.patch

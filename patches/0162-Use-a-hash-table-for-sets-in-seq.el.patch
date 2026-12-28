@@ -1,0 +1,185 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Brett Gilio <194427610+collide2954@users.noreply.github.com>
+Date: Mon, 28 Dec 2026 05:21:06 +0000
+Subject: [PATCH] Use a hash table for sets in seq.el
+
+seq-union, seq-intersection, seq-difference and seq-set-equal-p searched
+the full second sequence for each element of the first.  With 2,000
+elements, each took 50 to 110 ms, and now takes about 1 ms.  seq-uniq had
+a hash table only without TESTFN.
+
+It also kept each nil in a list if TESTFN was given.
+
+* lisp/emacs-lisp/seq.el (seq--member-function): New function.
+(seq-set-equal-p, seq-intersection, seq-difference): Use it.
+(seq-uniq): Use a hash table for eq, eql and equal too, and find nil.
+(seq-union): Use seq-uniq.
+* test/lisp/emacs-lisp/seq-tests.el (test-seq-long-sets): New test.
+
+diff --git a/lisp/emacs-lisp/seq.el b/lisp/emacs-lisp/seq.el
+index b8f35c1..3539481 100644
+--- a/lisp/emacs-lisp/seq.el
++++ b/lisp/emacs-lisp/seq.el
+@@ -460,8 +460,10 @@ This does not modify SEQUENCE."
+ The order of the elements in the sequences is not important.
+ \"Equality\" of elements is defined by the function TESTFN, which
+ defaults to `equal'."
+-  (and (seq-every-p (lambda (item1) (seq-contains-p sequence2 item1 testfn)) sequence1)
+-       (seq-every-p (lambda (item2) (seq-contains-p sequence1 item2 testfn)) sequence2)))
++  (and (seq-every-p (seq--member-function sequence2 testfn sequence1)
++                    sequence1)
++       (seq-every-p (seq--member-function sequence1 testfn sequence2)
++                    sequence2)))
+ 
+ ;;;###autoload
+ (cl-defgeneric seq-position (sequence elt &optional testfn)
+@@ -492,6 +494,23 @@ The result is a list of (zero-based) indices."
+      sequence)
+     (nreverse result)))
+ 
++(defun seq--member-function (sequence testfn others)
++  "Return a function that tells whether its argument is in SEQUENCE.
++TESTFN is as in `seq-contains-p'.  OTHERS is the sequence whose elements
++the caller wants to look up.  If both are long, and TESTFN is the test
++of a hash table, use one instead of a search for each element."
++  (if (and (memq testfn '(nil eq eql equal))
++           (or (listp sequence) (arrayp sequence))
++           (or (listp others) (arrayp others))
++           (length> sequence 100)
++           (length> others 10))
++      (let ((hash (make-hash-table :test (or testfn #'equal)
++                                   :size (length sequence))))
++        (seq-doseq (elt sequence)
++          (puthash elt t hash))
++        (lambda (elt) (gethash elt hash)))
++    (lambda (elt) (seq-contains-p sequence elt testfn))))
++
+ ;;;###autoload
+ (cl-defgeneric seq-uniq (sequence &optional testfn)
+   "Return a list of the elements of SEQUENCE with duplicates removed.
+@@ -505,12 +524,13 @@ This does not modify SEQUENCE."
+ 
+ (cl-defmethod seq-uniq ((sequence list) &optional testfn)
+   (let ((result nil))
+-    (if (not testfn)
++    (if (memq testfn '(nil eq eql equal))
+         ;; Fast path.  If the list is long, use a hash table to speed
+         ;; things up even more.
+         (let ((l (length sequence)))
+-          (if (> l 100)
+-              (let ((hash (make-hash-table :test #'equal :size l)))
++          (if (or testfn (> l 100))
++              (let ((hash (make-hash-table :test (or testfn #'equal)
++                                           :size l)))
+                 (while sequence
+                   (unless (gethash (car sequence) hash)
+                     (setf (gethash (car sequence) hash) t)
+@@ -523,9 +543,7 @@ This does not modify SEQUENCE."
+               (pop sequence))))
+       ;; Slower path.
+       (while sequence
+-        (unless (seq-find (lambda (elem)
+-                            (funcall testfn elem (car sequence)))
+-                          result)
++        (unless (seq-contains-p result (car sequence) testfn)
+           (push (car sequence) result))
+         (pop sequence)))
+     (nreverse result)))
+@@ -555,13 +573,8 @@ This does not modify SEQUENCE."
+ \"Equality\" of elements is defined by the function TESTFN, which
+ defaults to `equal'.
+ This does not modify SEQUENCE1 or SEQUENCE2."
+-  (let* ((accum (lambda (acc elt)
+-                  (if (seq-contains-p acc elt testfn)
+-                      acc
+-                    (cons elt acc))))
+-         (result (seq-reduce accum sequence2
+-                          (seq-reduce accum sequence1 '()))))
+-    (nreverse result)))
++  (seq-uniq (append (seq-into sequence1 'list) (seq-into sequence2 'list))
++            testfn))
+ 
+ ;;;###autoload
+ (cl-defgeneric seq-intersection (sequence1 sequence2 &optional testfn)
+@@ -569,24 +582,26 @@ This does not modify SEQUENCE1 or SEQUENCE2."
+ \"Equality\" of elements is defined by the function TESTFN, which
+ defaults to `equal'.
+ This does not modify SEQUENCE1 or SEQUENCE2."
+-  (seq-reduce (lambda (acc elt)
+-                (if (seq-contains-p sequence2 elt testfn)
+-                    (cons elt acc)
+-                  acc))
+-              (seq-reverse sequence1)
+-              '()))
++  (let ((member (seq--member-function sequence2 testfn sequence1)))
++    (seq-reduce (lambda (acc elt)
++                  (if (funcall member elt)
++                      (cons elt acc)
++                    acc))
++                (seq-reverse sequence1)
++                '())))
+ 
+ (cl-defgeneric seq-difference (sequence1 sequence2 &optional testfn)
+   "Return copy of SEQUENCE1 with elements that appear in SEQUENCE2 removed.
+ \"Equality\" of elements is defined by the function TESTFN, which
+ defaults to `equal'.
+ This does not modify SEQUENCE1 or SEQUENCE2."
+-  (seq-reduce (lambda (acc elt)
+-                (if (seq-contains-p sequence2 elt testfn)
+-                    acc
+-                  (cons elt acc)))
+-              (seq-reverse sequence1)
+-              '()))
++  (let ((member (seq--member-function sequence2 testfn sequence1)))
++    (seq-reduce (lambda (acc elt)
++                  (if (funcall member elt)
++                      acc
++                    (cons elt acc)))
++                (seq-reverse sequence1)
++                '())))
+ 
+ ;;;###autoload
+ (cl-defgeneric seq-group-by (function sequence)
+diff --git a/test/lisp/emacs-lisp/seq-tests.el b/test/lisp/emacs-lisp/seq-tests.el
+index 55074b2..7df2fca 100644
+--- a/test/lisp/emacs-lisp/seq-tests.el
++++ b/test/lisp/emacs-lisp/seq-tests.el
+@@ -566,6 +566,38 @@ Evaluate BODY for each created sequence.
+     (should (equal (seq-split seq 3)
+                    '("012" "345" "678" "9")))))
+ 
++;; The function that compares elements decides between a hash table and a
++;; search, and both must give the same result.
++(ert-deftest test-seq-long-sets ()
++  (let* ((make (lambda (from to)
++                 (mapcar (lambda (i)
++                           (pcase (% i 4)
++                             (0 (% i 130))
++                             (1 (number-to-string (% i 90)))
++                             (2 (and (< 60 (% i 90)) (* 0.5 (% i 90))))
++                             (_ (list (% i 70)))))
++                         (number-sequence from to))))
++         (list1 (funcall make 1 300))
++         (list2 (funcall make 150 500)))
++    (dolist (test '(eq eql equal))
++      (let ((search (lambda (a b) (funcall test a b))))
++        (dolist (type '(list vector))
++          (let ((s1 (seq-into list1 type))
++                (s2 (seq-into list2 type)))
++            (dolist (fun '(seq-union seq-intersection seq-difference))
++              (should (equal (funcall fun s1 s2 test)
++                             (funcall fun s1 s2 search)))
++              (when (eq test 'equal)
++                (should (equal (funcall fun s1 s2)
++                               (funcall fun s1 s2 search)))))
++            (should (equal (seq-uniq s1 test) (seq-uniq s1 search)))
++            (should-not (seq-set-equal-p
++                         s1 (seq-into (cons 'new list1) type) test))
++            (should (seq-set-equal-p s1 (seq-reverse s1) test))))))
++    ;; `nil' is an element like any other.
++    (should (equal (seq-uniq '(nil 1 nil) (lambda (a b) (eq a b)))
++                   '(nil 1)))))
++
+ (ert-deftest test-seq-uniq-list ()
+   (let ((list '(1 2 3)))
+     (should (equal (seq-uniq (append list list)) '(1 2 3))))

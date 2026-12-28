@@ -1,0 +1,44 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Naoya Yamashita <conao3@gmail.com>
+Date: Sun, 13 Dec 2026 09:13:40 -0500
+Subject: [PATCH] Make 'keep-lines' faster when lines have many matches
+
+A match that ends before the start of the next line to examine lies
+in lines that 'keep-lines' already keeps, so it cannot delete or keep
+anything else.  Skip the per-line work for such matches.  The search
+itself is unchanged, so the same matches are found as before.
+
+* lisp/replace.el (keep-lines): Skip the line bookkeeping for matches
+that end in lines which are already kept.  (Bug#82440)
+
+(cherry picked from commit cc899472f0b30cf8392a9babc82db5ee05414595)
+
+diff --git a/lisp/replace.el b/lisp/replace.el
+index 4bb91fb..d6f3971 100644
+--- a/lisp/replace.el
++++ b/lisp/replace.el
+@@ -1060,14 +1060,16 @@ a previously found match."
+ 	;; Start is first char not preserved by previous match.
+ 	(if (not (re-search-forward regexp rend 'move))
+ 	    (delete-region start rend)
+-	  (let ((end (save-excursion (goto-char (match-beginning 0))
+-				     (forward-line 0)
+-				     (point))))
+-	    ;; Now end is first char preserved by the new match.
+-	    (if (< start end)
+-		(delete-region start end))))
+-
+-	(setq start (save-excursion (forward-line 1) (point)))
++	  ;; A match that ends before START lies in lines that are
++	  ;; already preserved, so it changes nothing.
++	  (when (>= (point) start)
++	    (let ((end (save-excursion (goto-char (match-beginning 0))
++				       (forward-line 0)
++				       (point))))
++	      ;; Now end is first char preserved by the new match.
++	      (if (< start end)
++		  (delete-region start end)))
++	    (setq start (save-excursion (forward-line 1) (point)))))
+ 	;; If the match was empty, avoid matching again at same place.
+ 	(and (< (point) rend)
+ 	     (= (match-beginning 0) (match-end 0))

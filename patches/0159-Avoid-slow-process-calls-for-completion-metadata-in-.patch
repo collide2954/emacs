@@ -1,0 +1,26 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Juri Linkov <juri@linkov.net>
+Date: Tue, 17 Nov 2026 18:07:45 +0200
+Subject: [PATCH] Avoid slow process calls for completion metadata in
+ Man-completion-table
+
+* lisp/man.el (Man-completion-table): Handle 'metadata'
+and 'boundaries' like in 'complete-with-action' to avoid
+slow process calls when need just to get metadata in case
+when 'completion-eager-display' is 'auto (bug#82239).
+
+(cherry picked from commit 5fb4ed239755ead71bc2086c2fd174438bd80977)
+
+diff --git a/lisp/man.el b/lisp/man.el
+index 3b59efa..25b2614 100644
+--- a/lisp/man.el
++++ b/lisp/man.el
+@@ -987,6 +987,8 @@ foo(sec)[, bar(sec) [, ...]] [other stuff] - description"
+    ;; spurious "complete but not unique" messages.  And since `man' doesn't
+    ;; require-match anyway, there's not point being clever.
+    ;;((eq action 'lambda) (not (string-match "([^)]*\\'" string)))
++   ((eq action 'metadata) nil)
++   ((eq (car-safe action) 'boundaries) nil)
+    ((equal string "-k")
+     ;; Let SPC (minibuffer-complete-word) insert the space.
+     (complete-with-action action '("-k ") string pred))

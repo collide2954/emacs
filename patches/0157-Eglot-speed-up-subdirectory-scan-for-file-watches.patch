@@ -1,0 +1,37 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: =?UTF-8?q?Jo=C3=A3o=20T=C3=A1vora?= <joaotavora@gmail.com>
+Date: Sat, 14 Nov 2026 13:41:23 +0000
+Subject: [PATCH] Eglot: speed up subdirectory scan for file watches
+
+Consulting file name handlers for every project file made the scan 3x
+slower in llvm-project (2.1s vs 0.8s).  Only remote directories need
+them, and only after deduping.  Helps bug#72715 and bug#79195.
+
+* lisp/progmodes/eglot.el (eglot--watch-globs): Dedupe directories
+without file name handlers.  Normalize remote ones afterwards.
+
+(cherry picked from commit 60341e704e79ef50dfa0ac5a7470a40b303f3b1f)
+
+diff --git a/lisp/progmodes/eglot.el b/lisp/progmodes/eglot.el
+index e50b312..63a7c64 100644
+--- a/lisp/progmodes/eglot.el
++++ b/lisp/progmodes/eglot.el
+@@ -4867,9 +4867,15 @@ the directory to watch (nil means entire project).  IN-ROOT says if DIR
+ happens to be inside or matching the project root."
+   (cl-labels
+       ((subdirs-using-project ()
+-         (delete-dups
+-          (mapcar #'file-name-directory
+-                  (project-files project (and dir (list dir))))))
++         (let* ((files (project-files project (and dir (list dir))))
++                ;; Consulting handlers for every file is 20x slower
++                ;; in large projects, so dedupe without them first.
++                (dirs (let ((file-name-handler-alist nil))
++                        (delete-dups (mapcar #'file-name-directory files)))))
++           ;; Then let Tramp normalize the fewer remote directories.
++           (if (eglot--trampish-p server)
++               (delete-dups (mapcar #'file-name-directory dirs))
++             dirs)))
+        (subdirs-using-find ()
+          (with-temp-buffer
+            (call-process find-program nil t nil dir "-type" "d" "-print0")
