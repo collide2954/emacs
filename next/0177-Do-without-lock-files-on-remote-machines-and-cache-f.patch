@@ -1,7 +1,7 @@
 From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
 From: Brett Gilio <194427610+collide2954@users.noreply.github.com>
 Date: Mon, 28 Dec 2026 08:37:37 +0000
-Subject: [PATCH 177/177] Do without lock files on remote machines, and cache
+Subject: [PATCH 177/182] Do without lock files on remote machines, and cache
  for a minute
 
 Each lock file takes several round trips.  Saving still warns if the file
@@ -111,15 +111,20 @@ index b6d930f..0953202 100644
  When nil, never expire cached values (caution).
  When t, never use the cache (safe, but may be slow).
 diff --git a/test/misc/test-personal-defaults.el b/test/misc/test-personal-defaults.el
-index 51b11e7..e56682b 100644
+index 5592677..e87fb0a 100644
 --- a/test/misc/test-personal-defaults.el
 +++ b/test/misc/test-personal-defaults.el
-@@ -409,6 +409,46 @@ The new Emacs runs in a terminal of its own."
+@@ -411,6 +411,51 @@ The new Emacs runs in a terminal of its own."
                    (list new gone (buffer-live-p marked)))))
              '(t t t)))))
  
 +;; Remote files have no lock files, and information about them is used for
 +;; a minute, but saving still finds a change on the other machine.
++(defvar tramp-methods)
++(defvar tramp-default-host-alist)
++(defvar tramp-persistency-file-name)
++(defvar tramp-verbose)
++
 +(ert-deftest personal-defaults-remote-files ()
 +  (require 'tramp)
 +  (should (eq (default-value 'remote-file-name-inhibit-locks) t))

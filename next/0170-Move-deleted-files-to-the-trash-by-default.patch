@@ -1,7 +1,7 @@
 From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
 From: Brett Gilio <194427610+collide2954@users.noreply.github.com>
 Date: Mon, 28 Dec 2026 07:00:45 +0000
-Subject: [PATCH 170/173] Move deleted files to the trash by default
+Subject: [PATCH 170/182] Move deleted files to the trash by default
 
 * src/fileio.c (delete-by-moving-to-trash): Change the default.
 * doc/emacs/dired.texi (Dired Deletion):
@@ -73,14 +73,16 @@ index 940dc71..820fd94 100644
  
    /* Lisp function for interactive file delete with trashing */
 diff --git a/test/misc/test-personal-defaults.el b/test/misc/test-personal-defaults.el
-index 18fcd3f..5b0545e 100644
+index 18fcd3f..3cfb634 100644
 --- a/test/misc/test-personal-defaults.el
 +++ b/test/misc/test-personal-defaults.el
-@@ -323,6 +323,33 @@ The new Emacs runs in a terminal of its own."
+@@ -323,6 +323,35 @@ The new Emacs runs in a terminal of its own."
        (insert-file-contents manual)
        (should (search-forward "This is a patched GNU Emacs." nil t)))))
  
 +;; A file deleted in Dired goes to the trash of the desktop.
++(defvar dired-deletion-confirmer)
++
 +(ert-deftest personal-defaults-dired-trash ()
 +  (should (eq (default-toplevel-value 'delete-by-moving-to-trash) t))
 +  (ert-with-temp-directory home

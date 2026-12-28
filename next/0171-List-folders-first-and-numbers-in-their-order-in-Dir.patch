@@ -1,7 +1,7 @@
 From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
 From: Brett Gilio <194427610+collide2954@users.noreply.github.com>
 Date: Mon, 28 Dec 2026 07:00:45 +0000
-Subject: [PATCH 171/173] List folders first and numbers in their order in
+Subject: [PATCH 171/182] List folders first and numbers in their order in
  Dired
 
 * lisp/dired.el (dired-listing-switches): Change the default.
@@ -39,6 +39,27 @@ index 61d2791..061c93e 100644
    "Switches passed to `ls' for Dired.  MUST contain the `l' option.
  May contain all other options that don't contradict `-l';
  may contain even `F', `b', `i' and `s'.  See also the variable
+diff --git a/lisp/eshell/em-ls.el b/lisp/eshell/em-ls.el
+index 373af9a..f142151 100644
+--- a/lisp/eshell/em-ls.el
++++ b/lisp/eshell/em-ls.el
+@@ -278,6 +278,16 @@ instead."
+                    wildcard full-directory-p)
+         (if (stringp switches)
+             (setq switches (split-string switches)))
++        ;; These are in the default of `dired-listing-switches', but
++        ;; Eshell's version does not know them.
++        (setq switches
++              (seq-difference
++               (mapcar (lambda (switch)
++                         (if (string-match-p "\\`-[^-]" switch)
++                             (string-replace "v" "" switch)
++                           switch))
++                       switches)
++               '("-" "--group-directories-first")))
+         (let (eshell-current-handles
+               eshell-current-subjob-p
+               font-lock-mode)
 diff --git a/lisp/net/tramp-sh.el b/lisp/net/tramp-sh.el
 index f567a22..5bc9d73 100644
 --- a/lisp/net/tramp-sh.el
@@ -59,10 +80,10 @@ index f567a22..5bc9d73 100644
            (setq wildcard (tramp-run-real-handler
  			  #'file-name-nondirectory (list localname)))
 diff --git a/test/misc/test-personal-defaults.el b/test/misc/test-personal-defaults.el
-index 5b0545e..372ab40 100644
+index 3cfb634..595a3b5 100644
 --- a/test/misc/test-personal-defaults.el
 +++ b/test/misc/test-personal-defaults.el
-@@ -350,6 +350,38 @@ The new Emacs runs in a terminal of its own."
+@@ -352,6 +352,38 @@ The new Emacs runs in a terminal of its own."
          (insert-file-contents (expand-file-name "info/letter.txt.trashinfo" trash))
          (should (search-forward (concat "Path=" file) nil t))))))
  
