@@ -1,0 +1,291 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Brett Gilio <194427610+collide2954@users.noreply.github.com>
+Date: Mon, 28 Dec 2026 20:07:15 +0000
+Subject: [PATCH 230/230] Tell programs in a terminal if the background is
+ light or dark
+
+* lisp/term.el (term--reported-background): New variable.
+(term--color, term--dark-p, term--report-colors, term--colors-changed)
+(term--report-new-backgrounds): New functions.
+(term-emulate-terminal): Answer questions about the colors.
+(term--report, term--report-mode, term--set-mode): Know the reports of
+a dark or light background.
+(term-exec-1): Set COLORFGBG.
+(term--soft-reset, term-reset-terminal): Turn the reports off.
+* doc/emacs/misc.texi (Terminal emulator): Describe it.
+* test/misc/test-terminal.el (test-terminal-reports-colors)
+(test-terminal-theme-changes, test-terminal-color-variable): New tests.
+(test-terminal-answers): Ask for a color that has no answer.
+
+diff --git a/doc/emacs/misc.texi b/doc/emacs/misc.texi
+index da0698d..9ba11b1 100644
+--- a/doc/emacs/misc.texi
++++ b/doc/emacs/misc.texi
+@@ -1457,7 +1457,10 @@ terminals, including @command{xterm}.  (Hence, you can actually run
+ Emacs inside an Emacs Term window.)  It also handles the sequences of
+ @command{xterm} that many full-screen programs send to every terminal,
+ such as those for the alternate screen and for line drawing.  In char
+-mode, a program can hide the cursor or change its shape.
++mode, a program can hide the cursor or change its shape.  A program that
++asks for the colors of the terminal gets those of the @code{term} face,
++so that it can choose its own for a light or a dark background.  When you
++change the theme of Emacs, it tells the programs that want to know.
+ 
+   To paste text in char mode, type @kbd{S-@key{insert}}, click the
+ middle mouse button, or choose @samp{Paste} in the @samp{Edit} menu.  If
+diff --git a/lisp/term.el b/lisp/term.el
+index 3e20aee..aeea01d 100644
+--- a/lisp/term.el
++++ b/lisp/term.el
+@@ -386,6 +386,9 @@ This is a list of values for `truncate-lines' and `auto-hscroll-mode'.")
+   "Non-nil if programs count the lines from the top of the scroll region.")
+ (defvar-local term--bracketed-paste nil
+   "Non-nil if the program wants to know which text the user pastes.")
++(defvar-local term--reported-background nil
++  "The background color, if the program wants to know when it changes.
++This is a list as `term--color' returns it.")
+ 
+ (defvar-local term--cursor-hidden nil
+   "Non-nil if the program hides the cursor.")
+@@ -1889,7 +1892,10 @@ from the same directory to a temporary location, and return the latter."
+ 		   term-term-name term-height term-width)
+ 
+ 	   (format "INSIDE_EMACS=%s,term:%s"
+-                   emacs-version term-protocol-version))
++                   emacs-version term-protocol-version)
++           ;; Some programs, such as Vim, only look here to know if the
++           ;; background is dark.  The numbers are white and black.
++           (if (term--dark-p) "COLORFGBG=15;0" "COLORFGBG=0;15"))
+           (when term-set-terminal-size
+             (list
+              (format "LINES=%d" term-height)
+@@ -3358,6 +3364,7 @@ Both halves become spaces, so that text can go in at the cursor."
+         term--charsets nil
+         term-saved-cursor nil
+         term--bracketed-paste nil
++        term--reported-background nil
+         term--cursor-hidden nil
+         term--cursor-shape nil)
+   (term--update-cursor))
+@@ -3640,15 +3647,21 @@ can also end in the middle of the terminator."
+                               (text-start (match-end 1))
+                               (end-mark (match-beginning 3)))
+                           (when (and code end-mark)
+-                            (when-let* ((func (cdr (or (assoc-string
+-                                                        code term-osc-handlers)
+-                                                       (assoc-string
+-                                                        code ansi-osc-handlers)))))
+-                              (with-demoted-errors "term OSC error: %S"
+-                                (funcall
+-                                 func code
+-                                 (term--decode
+-                                  (substring seq-str text-start end-mark))))))
++                            (let ((func (cdr (or (assoc-string
++                                                  code term-osc-handlers)
++                                                 (assoc-string
++                                                  code ansi-osc-handlers))))
++                                  (text (term--decode
++                                         (substring seq-str
++                                                    text-start end-mark))))
++                              (cond
++                               (func
++                                (with-demoted-errors "term OSC error: %S"
++                                  (funcall func code text)))
++                               ((member code '("10" "11"))
++                                (term--report-colors
++                                 proc (string-to-number code) text
++                                 (substring seq-str end-mark))))))
+                           (when (and (not end-mark)
+                                      (term--string-goes-on-p str i ctl-end))
+                             ;; Continue ignoring until the end marker.
+@@ -3871,6 +3884,7 @@ option is enabled.  See `term-set-goto-process-mark'."
+   (setq term--charsets nil)
+   (setq term-saved-cursor nil)
+   (setq term--bracketed-paste nil)
++  (setq term--reported-background nil)
+   (setq term--cursor-hidden nil)
+   (setq term--cursor-shape nil)
+   (term--update-cursor))
+@@ -4048,6 +4062,54 @@ numbers, these numbers are a list inside of it."
+     (term-goto (min bottom (+ top (1- (max 1 row))))
+                (1- (max 1 (min column term-width))))))
+ 
++(defun term--color (number)
++  "Return a color of the terminal as a list of red, green and blue.
++NUMBER is 10 for the text and 11 for the background, as in the control
++sequences of xterm.  Each part of the color is between 0 and 65535."
++  (let* ((window (get-buffer-window nil t))
++         (frame (if window (window-frame window) (selected-frame)))
++         (text (= number 10)))
++    (or (color-values (if text
++                          (face-foreground 'term frame 'default)
++                        (face-background 'term frame 'default))
++                      frame)
++        ;; When Emacs itself runs in a terminal, it can lack the colors.
++        (make-list 3 (if (eq text (eq (frame-parameter frame 'background-mode)
++                                      'dark))
++                         65535 0)))))
++
++(defun term--dark-p ()
++  "Return non-nil if the background of the terminal is dark."
++  (color-dark-p (mapcar (lambda (part) (/ part 65535.0)) (term--color 11))))
++
++(defun term--report-colors (proc number text end)
++  "Tell the program of PROC the colors that it asks for in TEXT.
++Each \"?\" in TEXT asks for a color, first for the one with NUMBER, then
++for the next.  The answer has the same END as the question."
++  (dolist (part (split-string text ";"))
++    (when (and (equal part "?") (<= number 11))
++      (process-send-string
++       proc (apply #'format "\e]%d;rgb:%04x/%04x/%04x%s" number
++                   (append (term--color number) (list end)))))
++    (incf number)))
++
++(defun term--colors-changed (&rest _)
++  "Report new colors soon, when all changes of a theme are made."
++  (cancel-function-timers #'term--report-new-backgrounds)
++  (run-at-time 0 nil #'term--report-new-backgrounds))
++
++(defun term--report-new-backgrounds ()
++  "Tell the programs that want to know it that the background changed."
++  (dolist (buffer (buffer-list))
++    (with-current-buffer buffer
++      (when-let* ((old term--reported-background)
++                  (new (term--color 11))
++                  ((not (equal old new)))
++                  (proc (get-buffer-process buffer))
++                  ((process-live-p proc)))
++        (setq term--reported-background new)
++        (term--report proc ?n 996 ??)))))
++
+ (defun term--report (proc char param private)
+   "Answer a question that the program of PROC asked about the terminal.
+ CHAR, PARAM and PRIVATE are the last character, the first number and the
+@@ -4060,6 +4122,8 @@ mark before it, if any, of the control sequence."
+           ('(?c ?> 0) "\e[>0;276;0c")
+           ;; If the terminal works.
+           ('(?n nil 5) "\e[0n")
++          ;; If the background is dark or light.
++          ('(?n ?? 996) (if (term--dark-p) "\e[?997;1n" "\e[?997;2n"))
+           ;; Where the cursor is (terminfo: u6).
+           ((and `(?n ,_ 6) (guard (memq private '(nil ??))))
+            (format "\e[%s%d;%dR"
+@@ -4081,6 +4145,7 @@ MODE is a string, a number with a \"?\" before it for a private mode."
+                     ("?7" term-auto-margins)
+                     ("?25" (not term--cursor-hidden))
+                     ("?2004" term--bracketed-paste)
++                    ("?2031" term--reported-background)
+                     ((or "?47" "?1047" "?1049")
+                      (term-using-alternate-sub-buffer))
+                     (_ 'unknown))
+@@ -4141,7 +4206,14 @@ If PRIVATE is non-nil, MODE is one of the private modes of DEC and xterm."
+            (term-erase-in-display 2))
+        (term-switch-to-alternate-sub-buffer nil 'saved)))
+     ((and 2004 (guard private)) ;; (terminfo: BE, BD)
+-     (setq term--bracketed-paste on))))
++     (setq term--bracketed-paste on))
++    ;; Reports when the background becomes dark or light.
++    ((and 2031 (guard private))
++     (setq term--reported-background (and on (term--color 11)))
++     (when on
++       (dolist (hook '(toolkit-theme-set-functions
++                       enable-theme-functions disable-theme-functions))
++         (add-hook hook #'term--colors-changed))))))
+ 
+ (defun term-handle-ansi-escape (proc params char &optional private)
+   ;; After a sequence that moves the cursor, also if it is in its place
+diff --git a/test/misc/test-terminal.el b/test/misc/test-terminal.el
+index 15febdd..7bf098a 100644
+--- a/test/misc/test-terminal.el
++++ b/test/misc/test-terminal.el
+@@ -380,7 +380,7 @@ says what the rest of the line looks like."
+          ;; Several questions get their answers in the same order.
+          ("\e[?7$p\e[>c\e[c" "\e[?7;1$y\e[>0;276;0c\e[?1;2c")
+          ;; What Term doesn't know stays without an answer.
+-         ("\e[?u\e[>q\eP+q544e\e\\\e]11;?\e\\" "")))
++         ("\e[?u\e[>q\eP+q544e\e\\\e]4;1;?\e\\" "")))
+     (ert-info ((prin1-to-string output) :prefix "Output: ")
+       (test-terminal--run output #'ignore)
+       (should (equal test-terminal--sent answer))))
+@@ -672,6 +672,81 @@ says what the rest of the line looks like."
+     (let ((term-suppress-hard-newline t))
+       (should (equal (test-terminal--run "\e[?1049h" display) before)))))
+ 
++(ert-deftest test-terminal-reports-colors ()
++  "Programs get the colors of the terminal, and hear when they change."
++  (cl-letf* ((colors '("#ffffff" . "#1d1d20"))
++             ((symbol-function 'face-foreground) (lambda (&rest _) (car colors)))
++             ((symbol-function 'face-background) (lambda (&rest _) (cdr colors)))
++             ((symbol-function 'color-values)
++              (lambda (color &rest _) (color-values-from-color-spec color)))
++             (text "\e]10;rgb:ffff/ffff/ffff")
++             (background "\e]11;rgb:1d1d/1d1d/2020"))
++    (pcase-dolist
++        (`(,output ,answer)
++         `(("\e]10;?\a" ,(concat text "\a"))
++           ;; The answer ends as the question does.
++           ("\e]11;?\e\\" ,(concat background "\e\\"))
++           (("\e]11;" "?\a") ,(concat background "\a"))
++           ("\e]10;?;?;?\a" ,(concat text "\a" background "\a"))
++           ("\e]11;?;?\a\e[c" ,(concat background "\a\e[?1;2c"))
++           ;; A program can't change the colors.
++           ("\e]11;#ff0000\a\e]11;?\a" ,(concat background "\a"))
++           ("\e[?996n" "\e[?997;1n")
++           ("\e[?2031$p" "\e[?2031;2$y")
++           ("\e[?2031h\e[?2031$p" "\e[?2031;1$y")))
++      (ert-info ((prin1-to-string output) :prefix "Output: ")
++        (test-terminal--run output #'ignore)
++        (should (equal test-terminal--sent answer))))
++    (pcase-dolist (`(,output ,reports)
++                   '(("\e[?2031h" "\e[?997;2n")
++                     ("" "") ("\e[?2031h\e[?2031l" "") ("\e[?2031h\ec" "")))
++      (setq colors '("#ffffff" . "#1d1d20"))
++      (test-terminal--run
++       output
++       (lambda ()
++         ;; Nothing changed yet.
++         (term--report-new-backgrounds)
++         (should (equal test-terminal--sent ""))
++         (setq colors '("#333338" . "#ffffff"))
++         (term--report-new-backgrounds)
++         (term--report-new-backgrounds)
++         (should (equal test-terminal--sent reports)))))
++    ;; When Emacs doesn't know its colors, it still knows its background.
++    (cl-letf (((symbol-function 'color-values) #'ignore))
++      (pcase-dolist (`(,mode ,answer)
++                     '((dark "\e]10;rgb:ffff/ffff/ffff\a\e]11;rgb:0000/0000/0000\a")
++                       (light "\e]10;rgb:0000/0000/0000\a\e]11;rgb:ffff/ffff/ffff\a")))
++        (cl-letf (((symbol-function 'frame-parameter) (lambda (&rest _) mode)))
++          (test-terminal--run "\e]10;?;?\a" #'ignore)
++          (should (equal test-terminal--sent answer)))))))
++
++(ert-deftest test-terminal-theme-changes ()
++  "A change of the theme leads to a report."
++  (let ((hooks '(toolkit-theme-set-functions
++                 enable-theme-functions disable-theme-functions))
++        (calls 0))
++    (test-terminal--run "\e[?2031h" #'ignore)
++    (cl-letf (((symbol-function 'term--report-new-backgrounds)
++               (lambda () (incf calls))))
++      (dolist (hook hooks)
++        (should (memq #'term--colors-changed (symbol-value hook)))
++        (run-hook-with-args hook 'light))
++      ;; Several changes at once lead to one report.
++      (sleep-for 0.1)
++      (should (= calls 1)))))
++
++(ert-deftest test-terminal-color-variable ()
++  "The environment tells programs if the background is dark."
++  (pcase-dolist (`(,dark ,value) '((t "15;0") (nil "0;15")))
++    (cl-letf (((symbol-function 'term--dark-p) (lambda () dark)))
++      (with-temp-buffer
++        (term-mode)
++        (let ((process (term-exec-1 "test-terminal" (current-buffer) "sh"
++                                    '("-c" "echo \"<$COLORFGBG>\""))))
++          (while (accept-process-output process 5))
++          (should (string-search (concat "<" value ">")
++                                 (buffer-string))))))))
++
+ (provide 'test-terminal)
+ 
+ ;;; test-terminal.el ends here
