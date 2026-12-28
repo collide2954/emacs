@@ -60,10 +60,10 @@ rpm-ostree install --uninstall emacs ./packaging/out/emacs-*.rpm
 
 2. Change one thing there, test it, and commit it with one line that names the change. If the manual in `doc` describes
    the old behavior, correct it in the same commit.
-3. Write the commit as the next file of the series. This example is patch 167:
+3. Write the commit as the next file of the series. This example is patch 195:
 
    ```bash
-   git -C /var/tmp/emacs-edit format-patch series --start-number 167 --zero-commit --no-signature --no-stat \
+   git -C /var/tmp/emacs-edit format-patch series --start-number 195 --zero-commit --no-signature --no-stat \
      --output-directory "$PWD/patches"
    ls patches/*.patch | sed 's#.*/##' >patches/series
    ```
