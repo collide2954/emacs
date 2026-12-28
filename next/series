@@ -1,1 +1,12 @@
 0202-Send-the-escape-key-to-the-program-in-a-terminal-win.patch
+0203-Remove-the-Lisp-files-for-other-systems.patch
+0204-Remove-the-obsolete-packages.patch
+0205-Remove-version-control-other-than-Git-and-Mercurial.patch
+0206-Remove-the-old-terminals-and-the-vi-and-EDT-keys.patch
+0207-Remove-the-games.patch
+0208-Remove-the-modes-for-rare-languages.patch
+0209-Remove-PostScript-printing.patch
+0210-Remove-Emacs-own-input-methods.patch
+0211-Remove-CEDET.patch
+0212-Remove-Rmail-and-MH-E.patch
+0213-Remove-Gnus-but-keep-writing-mail.patch

@@ -63,7 +63,7 @@ rpm-ostree install --uninstall emacs ./packaging/out/emacs-*.rpm
 3. Write the commit as the next file of the series. This example is patch 202:
 
    ```bash
-   git -C /var/tmp/emacs-edit format-patch series --start-number 202 --zero-commit --no-signature --no-stat \
+   git -C /var/tmp/emacs-edit format-patch series --start-number 202 --text --zero-commit --no-signature --no-stat \
      --output-directory "$PWD/patches"
    ls patches/*.patch | sed 's#.*/##' >patches/series
    ```
@@ -71,6 +71,13 @@ rpm-ostree install --uninstall emacs ./packaging/out/emacs-*.rpm
 4. Delete the folder, commit the patch file here, then build and test.
 
 A fix from upstream goes the same way, with `git format-patch -1 COMMIT` in a clone of Emacs.
+
+## Get a removed part back
+
+Each of the patches 0203 to 0213 removes one part, such as the games or Gnus. To keep a part, delete its patch and its
+line in the series, then run `./source.sh`. The games, PostScript printing, Gnus and the files for other systems come
+back at once. For the other parts, `source.sh` stops at one later patch, mostly because of the list of manuals in
+`doc/misc/Makefile.in`. Correct that patch.
 
 ## Take in the next patches
 
@@ -91,5 +98,17 @@ ls patches/*.patch | sed 's#.*/##' >patches/series
 2. Run `./source.sh`. It stops at the first patch that does not fit.
 3. Correct that patch, or remove it and its line in `patches/series` if the release already has the change.
 4. Repeat this until the full series fits. Then build and test.
+
+A patch that removes a part contains the full text of the files that it deletes. It stops fitting when the release
+changes one of them. To write it again:
+
+1. Shorten `patches/series` to the lines above that patch, and run `./source.sh /var/tmp/emacs-edit --edit`.
+2. Delete the files and apply the rest of the patch. The script names what does not fit, for you to correct:
+
+   ```bash
+   ./renew.sh patches/0213-*.patch /var/tmp/emacs-edit
+   ```
+
+3. Commit the change there, write it as a patch file as above, and restore the rest of `patches/series`.
 
 The old series stays in the history of this branch.
