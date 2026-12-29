@@ -104,6 +104,8 @@ done
   grep -v '^#' "$here/grammars"
 } >"$root/SOURCES.txt"
 cp "$source/COPYING" "$root/"
+cp "$root/bin/runemacs.exe" "$root/Emacs.exe"
+sed "s/@VERSION@/$version/; s/@PATCHES@/$patches/; s/\$/\r/" "$here/README.txt" >"$root/README.txt"
 
 echo "==> Packing the zip"
 mkdir -p "$here/out"

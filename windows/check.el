@@ -34,6 +34,20 @@
                 (ignore-errors (eq 0 (call-process tool nil t nil "--help")))
                 (executable-find tool)))))
 
+
+;; The search needs find and grep from the zip, and Lisp and programs must agree on the names of files.
+(require 'grep)
+(let ((default-directory (file-name-as-directory (make-temp-file "tést " t))))
+  (write-region "a needle\n" nil "é.txt" nil 'silent)
+  (grep-compute-defaults)
+  (rgrep "needle" "*.txt" default-directory)
+  (with-current-buffer grep-last-buffer
+    (while (get-buffer-process (current-buffer))
+      (accept-process-output nil 0.05))
+    (goto-char (point-min))
+    (check "search with rgrep" (re-search-forward "^.*é\\.txt.*a needle$" nil t))
+    (when check-failed (princ (buffer-string)))))
+
 (when check-failed
   (princ (format "\nABSENT: %s\n" (string-join (nreverse check-failed) ", ")))
   (kill-emacs 1))

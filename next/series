@@ -12,3 +12,7 @@
 0241-Find-the-present-TIFF-library-on-MS-Windows.patch
 0242-Use-UTF-8-as-the-code-page-of-Emacs-on-MS-Windows.patch
 0243-Support-file-names-with-more-than-260-characters-on-.patch
+0244-Support-the-grep-and-find-of-MSYS2-on-MS-Windows.patch
+0245-Use-the-tools-that-come-with-Emacs-on-MS-Windows.patch
+0246-Keep-the-settings-beside-the-program-on-MS-Windows-i.patch
+0247-Let-a-copy-of-runemacs.exe-start-Emacs-from-its-top-.patch

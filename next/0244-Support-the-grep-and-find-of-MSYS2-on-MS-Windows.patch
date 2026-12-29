@@ -1,0 +1,205 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Brett Gilio <194427610+collide2954@users.noreply.github.com>
+Date: Tue, 29 Dec 2026 00:52:19 +0000
+Subject: [PATCH] Support the grep and find of MSYS2 on MS-Windows
+
+These programs don't know the name NUL.  Emacs used it to find out what
+they support, so rgrep started one grep for each file.  (Bug#82392)
+
+* lisp/progmodes/grep.el (grep--probe-file): New function.
+(grep-compute-defaults, lgrep): Use it in place of the null device.
+* lisp/find-dired.el (find-dired--probe-file): New variable.
+(find-exec-terminator, find-gnu-find-p, find-ls-option): Use it in place
+of the null device.
+* test/misc/test-windows.el (test-windows-gnu-find-p)
+(test-windows-with-files-to-find): New helpers.
+(test-windows-grep-probes, test-windows-rgrep)
+(test-windows-project-files): New tests.
+
+diff --git a/lisp/find-dired.el b/lisp/find-dired.el
+index 399a809..ef6cd85 100644
+--- a/lisp/find-dired.el
++++ b/lisp/find-dired.el
+@@ -33,13 +33,21 @@
+   :group 'dired
+   :prefix "find-")
+ 
++(defvar find-dired--probe-file
++  (if (and (eq system-type 'windows-nt)
++           (not (file-remote-p default-directory)))
++      ;; The programs of MSYS2 and Cygwin don't know the name NUL.
++      (expand-file-name "HELLO" data-directory)
++    null-device)
++  "Name of a file that shows what `find-program' supports.")
++
+ ;; FIXME this option does not really belong in this file, it's more general.
+ ;; Eg cf some tests in grep.el.
+ (defcustom find-exec-terminator
+   (if (eq 0
+ 	  (ignore-errors
+ 	    (process-file find-program nil nil nil
+-			  null-device "-exec" "echo" "{}" "+")))
++			  find-dired--probe-file "-exec" "echo" "{}" "+")))
+       "+"
+     (shell-quote-argument ";"))
+   "String that terminates \"find -exec COMMAND {} \".
+@@ -52,7 +60,8 @@ than the latter."
+ 
+ (defvar find-gnu-find-p
+   (eq 0 (ignore-errors
+-          (process-file find-program nil nil nil null-device "--version")))
++          (process-file find-program nil nil nil
++                        find-dired--probe-file "--version")))
+   "Non-nil if `find-program' is a GNU Find, nil otherwise.")
+ 
+ (defvar find-ls-option-default-ls
+@@ -69,7 +78,8 @@ than the latter."
+ (defcustom find-ls-option
+   (if (eq 0
+ 	  (ignore-errors
+-	    (process-file find-program nil nil nil null-device "-ls")))
++	    (process-file find-program nil nil nil
++			  find-dired--probe-file "-ls")))
+       find-ls-option-default-ls
+     find-ls-option-default-exec)
+   "A pair of options to produce and parse an `ls -l'-type list from `find'.
+diff --git a/lisp/progmodes/grep.el b/lisp/progmodes/grep.el
+index a5ba32d..c8aafdd 100644
+--- a/lisp/progmodes/grep.el
++++ b/lisp/progmodes/grep.el
+@@ -703,6 +703,15 @@ first capture group of `grep-heading-regexp'.")
+ 	     (error nil))
+ 	   (or result 0))))
+ 
++(defun grep--probe-file ()
++  "Return the name of a file for a probe that `grep' or `find' can open.
++This is the null device, except on MS-Windows.  There, the programs of
++MSYS2 and Cygwin don't know the name NUL."
++  (if (and (eq system-type 'windows-nt)
++           (not (file-remote-p default-directory)))
++      (grep-hello-file)
++    (null-device)))
++
+ (defun grep-hello-file ()
+   (cond ((file-remote-p default-directory)
+          (let ((file-name (make-temp-file
+@@ -833,7 +842,7 @@ The value depends on `grep-command', `grep-template',
+ 	     (concat (if grep-use-null-device "-n" "-nH")
+                      (if grep-use-null-filename-separator " --null")
+                      (when (grep-probe grep-program
+-                                       `(nil nil nil "-e" "foo" ,(null-device))
++                                       `(nil nil nil "-e" "foo" ,(grep--probe-file))
+                                        nil 1)
+                        " -e"))))
+ 	(unless grep-command
+@@ -843,7 +852,8 @@ The value depends on `grep-command', `grep-template',
+                          (and grep-highlight-matches
+                               (grep-probe
+                                grep-program
+-                               `(nil nil nil "--color" "x" ,(null-device))
++                               `(nil nil nil "--color" "foo"
++                                             ,(grep--probe-file))
+                                nil 1)
+                               (if (eq grep-highlight-matches 'always)
+                                   "--color=always" "--color=auto"))
+@@ -863,12 +873,12 @@ The value depends on `grep-command', `grep-template',
+ 		 ((and
+                    (not (eq system-type 'windows-nt))
+ 		   (grep-probe
+-                    find-program `(nil nil nil ,(null-device) "-print0"))
++                    find-program `(nil nil nil ,(grep--probe-file) "-print0"))
+ 		   (grep-probe xargs-program '(nil nil nil "-0" "echo")))
+ 		  'gnu)
+                  ;; "find -exec {} +" gives A but not B
+ 		 ((grep-probe find-program
+-			      `(nil nil nil ,(null-device) "-exec" "echo"
++			      `(nil nil nil ,(grep--probe-file) "-exec" "echo"
+ 				    "{}" "+"))
+ 		  'exec-plus)
+                  ;; "find -exec {} ;" gives neither A nor B.
+@@ -1381,7 +1391,7 @@ command before it's run."
+ 	  (setq grep-use-directories-skip
+ 		(grep-probe grep-program
+ 			  `(nil nil nil "--directories=skip" "foo"
+-				,(null-device))
++				,(grep--probe-file))
+ 			  nil 1)))
+ 	(setq command (grep-expand-template
+ 		       grep-template
+diff --git a/test/misc/test-windows.el b/test/misc/test-windows.el
+index d501e24..be0c1ad 100644
+--- a/test/misc/test-windows.el
++++ b/test/misc/test-windows.el
+@@ -192,6 +192,72 @@ It must not use another directory or file instead."
+         (file-error (should (string-search "too long" (caddr err)))
+                     (should (file-exists-p file)))))))
+ 
++;; The find command of Windows is a different program.
++(defun test-windows-gnu-find-p ()
++  "Return non-nil if `find-program' is the find command of GNU."
++  (with-temp-buffer
++    (ignore-errors (call-process find-program nil t nil "--version"))
++    (goto-char (point-min))
++    (search-forward "GNU findutils" nil t)))
++
++(defmacro test-windows-with-files-to-find (&rest body)
++  "Evaluate BODY in a directory with files that contain \"needle\"."
++  (declare (indent 0) (debug body))
++  `(ert-with-temp-directory root
++     (let ((default-directory (file-name-as-directory
++                               (expand-file-name "two words" root)))
++           (grep-host-defaults-alist nil)
++           (grep-find-use-xargs nil)
++           grep-command grep-template grep-find-command grep-find-template
++           (grep-use-null-device 'auto-detect)
++           (grep-use-null-filename-separator 'auto-detect)
++           (grep-highlight-matches nil))
++       (make-directory (expand-file-name "sub") t)
++       (write-region "a needle\n" nil "one.txt" nil 'silent)
++       (write-region "é needle\n" nil "sub/two é.txt" nil 'silent)
++       (write-region "nothing\n" nil "sub/three.txt" nil 'silent)
++       ,@body)))
++
++(ert-deftest test-windows-grep-probes ()
++  "Emacs finds out what grep and find support, also those of MSYS2."
++  (skip-unless (eq system-type 'windows-nt))
++  (skip-unless (test-windows-gnu-find-p))
++  (require 'grep)
++  (test-windows-with-files-to-find
++    (grep-compute-defaults)
++    (should (eq grep-find-use-xargs 'exec-plus))
++    (should (string-search " -e " grep-find-template))))
++
++(ert-deftest test-windows-rgrep ()
++  "The command `rgrep' finds text in all files of a directory."
++  (skip-unless (eq system-type 'windows-nt))
++  (skip-unless (test-windows-gnu-find-p))
++  (require 'grep)
++  (test-windows-with-files-to-find
++    (grep-compute-defaults)
++    (save-window-excursion
++      (rgrep "needle" "*.txt" default-directory)
++      (with-current-buffer grep-last-buffer
++        (while (get-buffer-process (current-buffer))
++          (accept-process-output nil 0.05))
++        (let ((text (buffer-string)))
++          (kill-buffer)
++          (should (string-search "one.txt" text))
++          (should (string-search "sub/two é.txt" text))
++          (should (string-search "é needle" text))
++          (should-not (string-search "three.txt" text)))))))
++
++(ert-deftest test-windows-project-files ()
++  "Emacs can list the files of a project without version control."
++  (skip-unless (eq system-type 'windows-nt))
++  (skip-unless (test-windows-gnu-find-p))
++  (require 'project)
++  (test-windows-with-files-to-find
++    (should (equal (sort (mapcar #'file-relative-name
++                                 (project--files-in-directory
++                                  default-directory nil)))
++                   '("one.txt" "sub/three.txt" "sub/two é.txt")))))
++
+ (provide 'test-windows)
+ 
+ ;;; test-windows.el ends here

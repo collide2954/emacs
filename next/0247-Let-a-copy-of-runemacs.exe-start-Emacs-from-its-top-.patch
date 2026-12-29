@@ -1,0 +1,83 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Brett Gilio <194427610+collide2954@users.noreply.github.com>
+Date: Tue, 29 Dec 2026 01:01:15 +0000
+Subject: [PATCH] Let a copy of runemacs.exe start Emacs from its top directory
+
+* nt/runemacs.c (WinMain): If emacs.exe is not beside this program, or
+this program has that name, use the one in the subdirectory bin.
+* doc/emacs/msdos.texi (Windows Startup): Describe this.
+
+diff --git a/doc/emacs/msdos.texi b/doc/emacs/msdos.texi
+index 0774d02..506616c 100644
+--- a/doc/emacs/msdos.texi
++++ b/doc/emacs/msdos.texi
+@@ -59,6 +59,11 @@ here.
+   There are several ways of starting Emacs on MS-Windows:
+ 
+ @enumerate
++@item
++By a double-click on @file{Emacs.exe} in the directory where you unpacked
++Emacs, if it is there.  This is a copy of @file{runemacs.exe}, which is
++described below.
++
+ @item
+ @pindex runemacs.exe
+ @cindex desktop shortcut, MS-Windows
+diff --git a/nt/runemacs.c b/nt/runemacs.c
+index 0a0be06..ea83803 100644
+--- a/nt/runemacs.c
++++ b/nt/runemacs.c
+@@ -46,6 +46,7 @@ along with GNU Emacs.  If not, see <https://www.gnu.org/licenses/>.  */
+ #include <windows.h>
+ #include <string.h>
+ #include <malloc.h>
++#include <stdio.h>
+ 
+ static void set_user_model_id (void);
+ static int ensure_unicows_dll (void);
+@@ -62,6 +63,7 @@ WinMain (HINSTANCE hSelf, HINSTANCE hPrev, LPSTR cmdline, int nShow)
+   char *new_cmdline;
+   char *p;
+   char modname[MAX_PATH];
++  const char *progname;
+   static const char iconic_opt[] = "--iconic ", maximized_opt[] = "--maximized ";
+ 
+   if (!ensure_unicows_dll ())
+@@ -74,9 +76,11 @@ WinMain (HINSTANCE hSelf, HINSTANCE hPrev, LPSTR cmdline, int nShow)
+   if ((p = strrchr (modname, '\\')) == NULL)
+     goto error;
+   *p = 0;
++  progname = p + 1;
+ 
+   new_cmdline = alloca (MAX_PATH
+ 			+ strlen (cmdline)
++			+ sizeof ("\\bin")
+ 			+ ((nShow == SW_SHOWMINNOACTIVE
+ 			    || nShow == SW_SHOWMAXIMIZED)
+ 			   ? max (sizeof (iconic_opt), sizeof (maximized_opt))
+@@ -90,6 +94,25 @@ WinMain (HINSTANCE hSelf, HINSTANCE hPrev, LPSTR cmdline, int nShow)
+   if ((p = strrchr (new_cmdline, '\\')) != NULL
+       && stricmp (p, "\\nt") == 0)
+     strcpy (p, "\\src");
++  else
++    {
++      /* A copy of this program can be in the directory that has the
++	 subdirectory bin, where the user finds it at once.  */
++      char exe[MAX_PATH + sizeof ("\\bin\\emacs.exe")];
++
++      sprintf (exe, "%s\\emacs.exe", modname);
++      /* The copy can itself have the name emacs.exe.  */
++      if (stricmp (progname, "emacs.exe") == 0
++	  || GetFileAttributes (exe) == INVALID_FILE_ATTRIBUTES)
++	{
++	  sprintf (exe, "%s\\bin\\emacs.exe", modname);
++	  if (GetFileAttributes (exe) != INVALID_FILE_ATTRIBUTES)
++	    strcat (new_cmdline, "\\bin");
++	  else
++	    /* Don't let the copy start itself.  */
++	    goto error;
++	}
++    }
+ 
+ #ifdef CHOOSE_NEWEST_EXE
+   {

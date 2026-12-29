@@ -1,0 +1,98 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Brett Gilio <194427610+collide2954@users.noreply.github.com>
+Date: Tue, 29 Dec 2026 00:59:40 +0000
+Subject: [PATCH] Keep the settings beside the program on MS-Windows if asked
+ to
+
+* lisp/startup.el (startup--portable-directory): New function.
+(normal-top-level): Prefer it to ~/.emacs.d.
+(command-line): Then don't load ~/.emacs.
+* doc/emacs/msdos.texi (Windows HOME): Describe this.
+* test/misc/test-windows.el (test-windows-portable-directory): New test.
+
+diff --git a/doc/emacs/msdos.texi b/doc/emacs/msdos.texi
+index 828941f..0774d02 100644
+--- a/doc/emacs/msdos.texi
++++ b/doc/emacs/msdos.texi
+@@ -560,6 +560,16 @@ first line.  Likewise, to visit your init file, type @kbd{C-x C-f
+ @cindex init file @file{.emacs} on MS-Windows
+   Your init file can have any name mentioned in @ref{Init File}.
+ 
++@cindex @file{data} directory, on MS-Windows
++@cindex portable Emacs, on MS-Windows
++@cindex USB stick, running Emacs from
++  Emacs can also keep your settings with the program, for example on a USB
++stick.  To do that, create a directory named @file{data} in the directory
++where you unpacked Emacs, beside @file{bin}.  Emacs then uses it in place
++of @file{~/.emacs.d}, and ignores a file @file{~/.emacs}.  Your init file
++is @file{data\init.el}.  To move to a new version of Emacs, copy
++@file{data} to its directory.
++
+ @cindex @file{_emacs} init file, MS-Windows
+   Because MS-DOS does not allow file names with leading dots, and
+ older Windows systems made it hard to create files with such names,
+diff --git a/lisp/startup.el b/lisp/startup.el
+index 407cd44..6279bbf 100644
+--- a/lisp/startup.el
++++ b/lisp/startup.el
+@@ -497,6 +497,16 @@ DIRS are relative."
+ ;; XDG-DIR is the XDG location and USER-NAME is the user name.  If
+ ;; USER-NAME is nil or "", use the current user.  Prefer the XDG
+ ;; location only if the .emacs.d location does not exist.
++(defun startup--portable-directory ()
++  "Return the directory `data' beside the one of the Emacs program, or nil.
++On MS-Windows, it replaces ~/.emacs.d if it exists.  So Emacs can run
++from a USB stick, and leaves nothing on the computer."
++  (when-let* (((eq system-type 'windows-nt))
++              (root (getenv-internal "emacs_dir"))
++              (data (concat root "/data/"))
++              ((file-directory-p data)))
++    (expand-file-name data)))
++
+ (defun startup--xdg-or-homedot (xdg-dir user-name)
+   (let ((emacs-d-dir (concat "~" user-name
+                              (if (eq system-type 'ms-dos)
+@@ -589,7 +599,8 @@ It is the default value of the variable `top-level'."
+ 		(concat xdg-config-home "/emacs/")
+ 	      startup--xdg-config-default)))
+     (setq user-emacs-directory
+-	  (startup--xdg-or-homedot startup--xdg-config-home-emacs nil))
++	  (or (startup--portable-directory)
++	      (startup--xdg-or-homedot startup--xdg-config-home-emacs nil)))
+ 
+     (when (featurep 'native-compile)
+       (unless (native-comp-available-p)
+@@ -1647,6 +1658,8 @@ please check its value")
+      (lambda ()
+        (cond
+ 	((eq startup-init-directory xdg-dir) nil)
++	;; A file ~/.emacs belongs to another copy of Emacs.
++	((equal startup-init-directory (startup--portable-directory)) nil)
+         ((eq system-type 'ms-dos)
+          (concat "~" init-file-user "/_emacs"))
+         ((not (eq system-type 'windows-nt))
+diff --git a/test/misc/test-windows.el b/test/misc/test-windows.el
+index 07bd7f3..83b86b0 100644
+--- a/test/misc/test-windows.el
++++ b/test/misc/test-windows.el
+@@ -313,6 +313,20 @@ It must not use another directory or file instead."
+                                                      "/c" "test-tool"))
+                      "from the tools")))))
+ 
++;; The directory data makes a copy of Emacs independent of the computer.
++(ert-deftest test-windows-portable-directory ()
++  "Emacs keeps the settings in the directory `data' beside `bin'."
++  (skip-unless (eq system-type 'windows-nt))
++  (ert-with-temp-directory root
++    (let ((process-environment (cons (concat "emacs_dir="
++                                             (directory-file-name root))
++                                     process-environment)))
++      (should-not (startup--portable-directory))
++      (make-directory (expand-file-name "data" root))
++      (should (equal (startup--portable-directory)
++                     (file-name-as-directory
++                      (expand-file-name "data" root)))))))
++
+ (provide 'test-windows)
+ 
+ ;;; test-windows.el ends here

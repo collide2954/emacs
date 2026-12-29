@@ -56,7 +56,7 @@ rpm-ostree install --uninstall emacs ./packaging/out/emacs-*.rpm
 
 Each push that changes a patch or the folder `windows` starts the workflow `Windows` on GitHub. It builds Emacs with the
 patches of both series, runs the tests and keeps one zip for 30 days. The zip needs no installation: unpack it into any
-folder, and start `bin\runemacs.exe`.
+folder, and start `Emacs.exe`. With a folder `data` beside `bin`, Emacs keeps the settings there.
 
 | File in `windows` | Content |
 |:--|:--|
@@ -66,6 +66,7 @@ folder, and start `bin\runemacs.exe`.
 | `tools` | The programs in the zip for commands that call them, such as `grep` |
 | `test.sh`, `known-failures` | The run of the tests, and those that GNU Emacs itself fails on Windows |
 | `check.ps1`, `check.el` | The check of the unpacked zip |
+| `README.txt` | The readme in the zip |
 
 ## Add a patch
 
@@ -77,10 +78,10 @@ folder, and start `bin\runemacs.exe`.
 
 2. Change one thing there, test it, and commit it with one line that names the change. If the manual in `doc` describes
    the old behavior, correct it in the same commit.
-3. Write the commit as the next file of the series. This example is patch 244:
+3. Write the commit as the next file of the series. This example is patch 248:
 
    ```bash
-   git -C /var/tmp/emacs-edit format-patch series --start-number 244 --text --zero-commit --no-signature --no-stat \
+   git -C /var/tmp/emacs-edit format-patch series --start-number 248 --text --zero-commit --no-signature --no-stat \
      --output-directory "$PWD/patches"
    ls patches/*.patch | sed 's#.*/##' >patches/series
    ```

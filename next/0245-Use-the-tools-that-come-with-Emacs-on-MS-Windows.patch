@@ -1,0 +1,208 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Brett Gilio <194427610+collide2954@users.noreply.github.com>
+Date: Tue, 29 Dec 2026 00:59:30 +0000
+Subject: [PATCH] Use the tools that come with Emacs on MS-Windows
+
+Commands such as rgrep and diff need programs that Windows lacks.
+
+* lisp/w32-fns.el (w32--insert-tools-directory)
+(w32-use-tools-directory): New functions.
+(before-init-hook): Add the second.
+* doc/emacs/msdos.texi (Windows Tools): New node.
+* doc/emacs/emacs.texi (Top): Add it to the menu.
+* doc/misc/efaq-w32.texi (Recursive grep): Refer to it.
+* test/misc/test-windows.el (test-windows-tools-directory-order)
+(test-windows-tools-directory, test-windows-grep-characters): New tests.
+
+diff --git a/doc/emacs/emacs.texi b/doc/emacs/emacs.texi
+index c7558bf..20d4e0b 100644
+--- a/doc/emacs/emacs.texi
++++ b/doc/emacs/emacs.texi
+@@ -1247,6 +1247,7 @@ Emacs and Microsoft Windows/MS-DOS
+ * Text and Binary::     Text files use CRLF to terminate lines.
+ * Windows Files::       File-name conventions on Windows.
+ * ls in Lisp::          Emulation of @code{ls} for Dired.
++* Windows Tools::       Programs such as @command{grep} that come with Emacs.
+ * Windows HOME::        Where Emacs looks for your @file{.emacs} and
+                           where it starts up.
+ * Windows Keyboard::    Windows-specific keyboard features.
+diff --git a/doc/emacs/msdos.texi b/doc/emacs/msdos.texi
+index 5ca9c63..828941f 100644
+--- a/doc/emacs/msdos.texi
++++ b/doc/emacs/msdos.texi
+@@ -38,6 +38,7 @@ here.
+ * Text and Binary::     Text files use CRLF to terminate lines.
+ * Windows Files::       File-name conventions on Windows.
+ * ls in Lisp::          Emulation of @code{ls} for Dired.
++* Windows Tools::       Programs such as @command{grep} that come with Emacs.
+ * Windows HOME::        Where Emacs looks for your @file{.emacs} and
+                           where it starts up.
+ * Windows Keyboard::    Windows-specific keyboard features.
+@@ -495,6 +496,23 @@ The default value of @code{ls-lisp-use-localized-time-format} is
+ @code{nil}.
+ @end ifnottex
+ 
++@node Windows Tools
++@section Programs That Come with Emacs on MS-Windows
++@cindex @file{tools} directory, on MS-Windows
++@cindex @command{grep} and @command{find}, on MS-Windows
++
++  Commands such as @kbd{M-x rgrep}, @kbd{M-x diff} and @kbd{M-x
++find-dired} need programs that Windows lacks.  Emacs looks for them in
++the subdirectory @file{tools\bin} of the directory where you unpacked it,
++in addition to the directories in the environment variable @env{PATH}.
++
++  That subdirectory comes before the directories of Windows itself, because
++the programs @command{find} and @command{sort} of Windows do something
++else.  A program that you start from Emacs therefore gets the tools too.
++If a batch file needs the @command{find} of Windows, it must use the full
++name @file{%SystemRoot%\System32\find.exe}.  Programs in directories that
++you put before those of Windows in @env{PATH} have priority over the tools.
++
+ @node Windows HOME
+ @section HOME and Startup Directories on MS-Windows
+ @cindex HOME directory on MS-Windows
+diff --git a/doc/misc/efaq-w32.texi b/doc/misc/efaq-w32.texi
+index 3433001..f9fd44c 100644
+--- a/doc/misc/efaq-w32.texi
++++ b/doc/misc/efaq-w32.texi
+@@ -1905,6 +1905,10 @@ each hit.
+ @vindex find-program
+ @vindex grep-find-command
+ 
++If your copy of Emacs has a directory @file{tools}, this works without
++further steps.  @xref{Windows Tools,,, emacs, The GNU Emacs Manual}.
++Otherwise, read on.
++
+ The Emacs commands @code{rgrep}, @code{grep-find}
+ and @code{find-grep-dired} are all different interfaces for
+ grepping recursively into subdirectories.  By default, they use the
+diff --git a/lisp/w32-fns.el b/lisp/w32-fns.el
+index 1a4453c..a39e451 100644
+--- a/lisp/w32-fns.el
++++ b/lisp/w32-fns.el
+@@ -124,6 +124,51 @@ You should set this to t when using a non-system shell.\n\n"))))
+ 
+ (add-hook 'after-init-hook 'w32-check-shell-configuration)
+ 
++;;;; Programs in the directory of Emacs
++
++(defun w32--insert-tools-directory (tools directories)
++  "Return DIRECTORIES with the directory TOOLS inserted.
++It comes before the directories of Windows itself, whose `find' and
++`sort' are not the programs that Emacs needs, but after those that come
++earlier in DIRECTORIES.  Return DIRECTORIES if TOOLS is in it."
++  (let ((windows (file-name-as-directory
++                  (expand-file-name (or (getenv "SystemRoot") "C:/Windows"))))
++        (name (lambda (directory)
++                (file-name-as-directory (expand-file-name directory))))
++        before)
++    (if (seq-some (lambda (directory)
++                    (string-equal-ignore-case (funcall name directory)
++                                              (funcall name tools)))
++                  directories)
++        directories
++      (while (and directories
++                  (not (string-prefix-p
++                        windows (funcall name (car directories)) t)))
++        (push (pop directories) before))
++      (nconc (nreverse before) (cons tools directories)))))
++
++(defun w32-use-tools-directory ()
++  "Let Emacs find the programs in the directory `tools/bin' beside its own.
++If the directory from which Emacs runs has such a subdirectory, insert
++it into `exec-path' and into the environment variable PATH.  Also tell
++these programs that text is in UTF-8.  They don't understand the name of
++the language that Emacs puts into LANG by default, and then take a
++letter such as `é' for two characters."
++  (let* ((root (getenv "emacs_dir"))
++         (tools (and root (expand-file-name "tools/bin" root))))
++    (when (and tools (file-directory-p tools))
++      (setq exec-path (w32--insert-tools-directory tools exec-path))
++      (setenv "PATH"
++              (string-join
++               (w32--insert-tools-directory
++                (subst-char-in-string ?/ ?\\ tools)
++                (split-string (or (getenv "PATH") "") path-separator t))
++               path-separator))
++      (unless (or (getenv "LC_ALL") (getenv "LC_CTYPE")
++                  (string-match-p "utf-?8" (or (getenv "LANG") "")))
++        (setenv "LC_CTYPE" "en_US.UTF-8")))))
++(add-hook 'before-init-hook #'w32-use-tools-directory)
++
+ ;;;; Coding-systems, locales, etc.
+ 
+ ;; Override setting chosen at startup.
+diff --git a/test/misc/test-windows.el b/test/misc/test-windows.el
+index be0c1ad..07bd7f3 100644
+--- a/test/misc/test-windows.el
++++ b/test/misc/test-windows.el
+@@ -247,6 +247,17 @@ It must not use another directory or file instead."
+           (should (string-search "é needle" text))
+           (should-not (string-search "three.txt" text)))))))
+ 
++(ert-deftest test-windows-grep-characters ()
++  "Grep takes a letter with an accent for one character."
++  (skip-unless (eq system-type 'windows-nt))
++  (skip-unless (test-windows-gnu-find-p))
++  ;; This is what Emacs sets when it runs outside of a Unix-like shell.
++  (skip-unless (or (getenv "LC_ALL") (getenv "LC_CTYPE")))
++  (test-windows-with-files-to-find
++    (write-region "caf\u00e9\n" nil "word.txt" nil 'silent)
++    (should (string-search "caf\u00e9"
++                           (test-windows-call "grep" "^caf.$" "word.txt")))))
++
+ (ert-deftest test-windows-project-files ()
+   "Emacs can list the files of a project without version control."
+   (skip-unless (eq system-type 'windows-nt))
+@@ -258,6 +269,50 @@ It must not use another directory or file instead."
+                                   default-directory nil)))
+                    '("one.txt" "sub/three.txt" "sub/two é.txt")))))
+ 
++;; The zip has these programs in the directory tools.
++(ert-deftest test-windows-tools-directory-order ()
++  "The tools come before the programs of Windows, and after all others."
++  (skip-unless (eq system-type 'windows-nt))
++  (let ((process-environment (cons "SystemRoot=C:\\WINDOWS"
++                                   process-environment)))
++    (should (equal (w32--insert-tools-directory
++                    "D:\\e\\tools\\bin"
++                    '("C:\\Git\\cmd" "c:/windows/system32" "C:\\Windows"
++                      "D:\\bin"))
++                   '("C:\\Git\\cmd" "D:\\e\\tools\\bin" "c:/windows/system32"
++                     "C:\\Windows" "D:\\bin")))
++    (should (equal (w32--insert-tools-directory "D:/tools" '("C:/one"))
++                   '("C:/one" "D:/tools")))
++    ;; An Emacs that runs in Emacs has them already.
++    (should (equal (w32--insert-tools-directory
++                    "D:/e/tools/bin" '("c:/Windows" "d:\\E\\tools\\bin\\"))
++                   '("c:/Windows" "d:\\E\\tools\\bin\\")))))
++
++(ert-deftest test-windows-tools-directory ()
++  "Emacs finds a program in its own directory, and so do its programs."
++  (skip-unless (eq system-type 'windows-nt))
++  (ert-with-temp-directory root
++    (let* ((process-environment (cons (concat "emacs_dir=" root)
++                                      process-environment))
++           (path (getenv "PATH"))
++           (exec-path exec-path)
++           (tools (expand-file-name "tools/bin" root)))
++      (setenv "LC_ALL")
++      (setenv "LC_CTYPE")
++      (setenv "LANG" "ENU")
++      (w32-use-tools-directory)
++      (should (equal (getenv "PATH") path))
++      (should-not (getenv "LC_CTYPE"))
++      (make-directory tools t)
++      (write-region "@echo from the tools\r\n" nil
++                    (expand-file-name "test-tool.bat" tools) nil 'silent)
++      (w32-use-tools-directory)
++      (should (executable-find "test-tool"))
++      (should (equal (getenv "LC_CTYPE") "en_US.UTF-8"))
++      (should (equal (string-trim (test-windows-call test-windows-shell
++                                                     "/c" "test-tool"))
++                     "from the tools")))))
++
+ (provide 'test-windows)
+ 
+ ;;; test-windows.el ends here

@@ -52,3 +52,11 @@ jobs:
       - name: Unpack the zip and check it without MSYS2
         shell: pwsh
         run: ./windows/check.ps1
+      - name: Keep the picture of the screen
+        if: success() || failure()
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          path: windows/out/screen.png
+          archive: false
+          if-no-files-found: ignore
+          retention-days: 30
