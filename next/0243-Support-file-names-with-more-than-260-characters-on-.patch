@@ -1,0 +1,1637 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Brett Gilio <194427610+collide2954@users.noreply.github.com>
+Date: Tue, 29 Dec 2026 00:22:12 +0000
+Subject: [PATCH] Support file names with more than 260 characters on
+ MS-Windows
+
+Windows supports such names only in a form that starts with \\?\.
+
+* nt/inc/ms-w32.h (W32_MAX_PATH): New macro.
+(MAXPATHLEN): Use it.
+* src/w32.c (extend_long_filename): New function.
+(filename_to_utf16): Use it, and return an empty name after an error.
+(filename_from_utf16): Remove the prefix again.
+(filename_to_ansi): Never use the long form, and return an empty name
+after an error.
+(w32_shorten_filename): New function, for the parts of the system that
+don't support the long form.
+(create_symbolic_link): Keep a relative target as it is.
+(sys_link): Use filename_to_utf16 for the new name.
+* src/w32proc.c (create_child): Shorten the working directory, and fail
+if that is not possible.
+(sys_spawnve): Report a name that is too long as such.
+* src/w32fns.c (Fx_file_dialog, Fsystem_move_file_to_trash)
+(Fw32_shell_execute):
+* src/sound.c (do_play_sound): Use only short names.
+* src/w32.c, src/w32proc.c, src/w32fns.c, src/w32notify.c:
+* src/w32image.c, src/w32select.c, src/dynlib.c, src/sound.c: Use
+W32_MAX_PATH for the size of buffers.
+* nt/emacs-x64.manifest, nt/emacs-x86.manifest, nt/utf8.manifest: Allow
+long names in libraries too.
+* doc/emacs/msdos.texi (Windows Files): Describe this.
+* test/misc/test-windows.el (test-windows-with-long-directory)
+(test-windows-long-names, test-windows-long-names-hard-link)
+(test-windows-long-names-limit)
+(test-windows-long-names-without-support): New tests.
+
+diff --git a/doc/emacs/msdos.texi b/doc/emacs/msdos.texi
+index 954ebf3..5ca9c63 100644
+--- a/doc/emacs/msdos.texi
++++ b/doc/emacs/msdos.texi
+@@ -328,6 +328,13 @@ Windows 10 version 1903 or later, and a build of Emacs that uses the
+ UCRT library.  In other cases, programs can only get names that the code
+ page of your system can express.
+ 
++@cindex long file names, on MS-Windows
++  The full name of a file can have about 4,000 characters.  Many other
++programs for MS-Windows, and some parts of the system, support only 260.
++In a directory with a longer name, Emacs can start a program or move a
++file to the Recycle Bin only if the directory has a short 8+3 alias.
++Otherwise it signals an error.
++
+ @node ls in Lisp
+ @section Emulation of @code{ls} on MS-Windows
+ @cindex Dired, and MS-Windows/MS-DOS
+diff --git a/nt/emacs-x64.manifest b/nt/emacs-x64.manifest
+index 558c814..f43e167 100644
+--- a/nt/emacs-x64.manifest
++++ b/nt/emacs-x64.manifest
+@@ -37,6 +37,8 @@
+       <dpiAware>true</dpiAware>
+       <!-- Use UTF-8 for text in system calls: Windows 10 1903 and later -->
+       <activeCodePage xmlns="http://schemas.microsoft.com/SMI/2019/WindowsSettings">UTF-8</activeCodePage>
++      <!-- Allow long file names in libraries too, if the user enabled them in Windows -->
++      <longPathAware xmlns="http://schemas.microsoft.com/SMI/2016/WindowsSettings">true</longPathAware>
+     </asmv3:windowsSettings>
+   </asmv3:application>
+ </assembly>
+diff --git a/nt/emacs-x86.manifest b/nt/emacs-x86.manifest
+index 5bbfe3a..93fe1af 100644
+--- a/nt/emacs-x86.manifest
++++ b/nt/emacs-x86.manifest
+@@ -37,6 +37,8 @@
+       <dpiAware>true</dpiAware>
+       <!-- Use UTF-8 for text in system calls: Windows 10 1903 and later -->
+       <activeCodePage xmlns="http://schemas.microsoft.com/SMI/2019/WindowsSettings">UTF-8</activeCodePage>
++      <!-- Allow long file names in libraries too, if the user enabled them in Windows -->
++      <longPathAware xmlns="http://schemas.microsoft.com/SMI/2016/WindowsSettings">true</longPathAware>
+     </asmv3:windowsSettings>
+   </asmv3:application>
+ </assembly>
+diff --git a/nt/inc/ms-w32.h b/nt/inc/ms-w32.h
+index 1e2af4a..6eb4701 100644
+--- a/nt/inc/ms-w32.h
++++ b/nt/inc/ms-w32.h
+@@ -150,8 +150,13 @@ extern char *getenv ();
+ 
+ #include <sys/types.h>
+ 
++/* The longest file name that Emacs can use, in UTF-16 characters.  The
++   limit of MAX_PATH, 260 characters, is only for names in the traditional
++   form; see filename_to_utf16.  */
++#define W32_MAX_PATH    4096
++
+ #ifndef MAXPATHLEN
+-#define MAXPATHLEN      _MAX_PATH
++#define MAXPATHLEN      W32_MAX_PATH
+ #endif
+ 
+ /* This is used to hold UTF-8 encoded file names.  */
+diff --git a/nt/utf8.manifest b/nt/utf8.manifest
+index 5ac11c6..cee3b60 100644
+--- a/nt/utf8.manifest
++++ b/nt/utf8.manifest
+@@ -6,6 +6,8 @@
+     <windowsSettings>
+       <!-- Use UTF-8 for text in system calls: Windows 10 1903 and later -->
+       <activeCodePage xmlns="http://schemas.microsoft.com/SMI/2019/WindowsSettings">UTF-8</activeCodePage>
++      <!-- Allow long file names in libraries too, if the user enabled them in Windows -->
++      <longPathAware xmlns="http://schemas.microsoft.com/SMI/2016/WindowsSettings">true</longPathAware>
+     </windowsSettings>
+   </application>
+ </assembly>
+diff --git a/src/dynlib.c b/src/dynlib.c
+index ce486dd..3e298b7 100644
+--- a/src/dynlib.c
++++ b/src/dynlib.c
+@@ -84,14 +84,14 @@ dynlib_open (const char *dll_fname)
+ 
+       if (w32_unicode_filenames)
+ 	{
+-	  wchar_t dll_fname_w[MAX_PATH];
++	  wchar_t dll_fname_w[W32_MAX_PATH];
+ 
+ 	  filename_to_utf16 (dll_fname_local, dll_fname_w);
+ 	  hdll = LoadLibraryW (dll_fname_w);
+ 	}
+       else
+ 	{
+-	  char dll_fname_a[MAX_PATH];
++	  char dll_fname_a[W32_MAX_PATH];
+ 
+ 	  filename_to_ansi (dll_fname_local, dll_fname_a);
+ 	  hdll = LoadLibraryA (dll_fname_a);
+@@ -136,8 +136,8 @@ dynlib_addr (void (*funcptr) (void), const char **fname, const char **symname)
+   char *dll_fn = NULL;
+   HMODULE hm_kernel32 = NULL;
+   HMODULE hm_dll = NULL;
+-  wchar_t mfn_w[MAX_PATH];
+-  char mfn_a[MAX_PATH];
++  wchar_t mfn_w[W32_MAX_PATH];
++  char mfn_a[W32_MAX_PATH];
+   void *addr = (void *) funcptr;
+ 
+   /* Step 1: Find the handle of the module where ADDR lives.  */
+@@ -191,22 +191,22 @@ dynlib_addr (void (*funcptr) (void), const char **fname, const char **symname)
+ 
+       if (w32_unicode_filenames)
+ 	{
+-	  retval = GetModuleFileNameW (hm_dll, mfn_w, MAX_PATH);
+-	  if (retval > 0 && retval < MAX_PATH
++	  retval = GetModuleFileNameW (hm_dll, mfn_w, W32_MAX_PATH);
++	  if (retval > 0 && retval < W32_MAX_PATH
+ 	      && filename_from_utf16 (mfn_w, dll_filename) == 0)
+ 	    dll_fn = dll_filename;
+-	  else if (retval == MAX_PATH)
++	  else if (retval == W32_MAX_PATH)
+ 	    dynlib_last_err = ERROR_INSUFFICIENT_BUFFER;
+ 	  else
+ 	    dynlib_last_err = GetLastError ();
+ 	}
+       else
+ 	{
+-	  retval = GetModuleFileNameA (hm_dll, mfn_a, MAX_PATH);
+-	  if (retval > 0 && retval < MAX_PATH
++	  retval = GetModuleFileNameA (hm_dll, mfn_a, W32_MAX_PATH);
++	  if (retval > 0 && retval < W32_MAX_PATH
+ 	      && filename_from_ansi (mfn_a, dll_filename) == 0)
+ 	    dll_fn = dll_filename;
+-	  else if (retval == MAX_PATH)
++	  else if (retval == W32_MAX_PATH)
+ 	    dynlib_last_err = ERROR_INSUFFICIENT_BUFFER;
+ 	  else
+ 	    dynlib_last_err = GetLastError ();
+diff --git a/src/sound.c b/src/sound.c
+index 5c2dfa0..6548cc2 100644
+--- a/src/sound.c
++++ b/src/sound.c
+@@ -1270,7 +1270,7 @@ do_play_sound (const char *psz_file_or_data, unsigned long ui_volume, bool in_me
+ 	 if w32_unicode_filenames is non-zero.  */
+       if (w32_major_version <= 4 || !w32_unicode_filenames)
+ 	{
+-	  char fname_a[MAX_PATH], shortname[MAX_PATH], *fname_to_use;
++	  char fname_a[W32_MAX_PATH], shortname[W32_MAX_PATH], *fname_to_use;
+ 
+ 	  filename_to_ansi (psz_file_or_data, fname_a);
+ 	  fname_to_use = fname_a;
+@@ -1280,11 +1280,14 @@ do_play_sound (const char *psz_file_or_data, unsigned long ui_volume, bool in_me
+ 	  if (_mbspbrk ((const unsigned char *)fname_a,
+ 			(const unsigned char *)"?"))
+ 	    {
+-	      if (w32_get_short_filename (psz_file_or_data, shortname, MAX_PATH))
++	      if (w32_get_short_filename (psz_file_or_data, shortname, W32_MAX_PATH))
+ 		fname_to_use = shortname;
+ 	      else
+ 		mci_error = MCIERR_FILE_NOT_FOUND;
+ 	    }
++	  /* The buffer above has room only for a short name.  */
++	  if (strlen (fname_to_use) >= MAX_PATH)
++	    mci_error = MCIERR_FILE_NOT_FOUND;
+ 
+ 	  if (!mci_error)
+ 	    {
+@@ -1301,9 +1304,12 @@ do_play_sound (const char *psz_file_or_data, unsigned long ui_volume, bool in_me
+ 	{
+ 	  wchar_t sz_cmd_buf_w[520];
+ 	  wchar_t sz_ret_buf_w[520];
+-	  wchar_t fname_w[MAX_PATH];
++	  wchar_t fname_w[W32_MAX_PATH];
+ 
+-	  filename_to_utf16 (psz_file_or_data, fname_w);
++	  /* The same is true here.  */
++	  if (filename_to_utf16 (psz_file_or_data, fname_w) != 0
++	      || w32_shorten_filename (fname_w) != 0)
++	    fname_w[0] = 0;
+ 	  memset (sz_cmd_buf_w, 0, sizeof (sz_cmd_buf_w));
+ 	  memset (sz_ret_buf_w, 0, sizeof (sz_ret_buf_w));
+ 	  /* _swprintf is not available on Windows 9X, so we construct the
+diff --git a/src/w32.c b/src/w32.c
+index a901b50..7ce2b96 100644
+--- a/src/w32.c
++++ b/src/w32.c
+@@ -811,7 +811,7 @@ get_file_security (const char *lpFileName,
+     }
+   if (w32_unicode_filenames)
+     {
+-      wchar_t filename_w[MAX_PATH];
++      wchar_t filename_w[W32_MAX_PATH];
+ 
+       if (g_b_init_get_file_security_w == 0)
+ 	{
+@@ -832,7 +832,7 @@ get_file_security (const char *lpFileName,
+     }
+   else
+     {
+-      char filename_a[MAX_PATH];
++      char filename_a[W32_MAX_PATH];
+ 
+       if (g_b_init_get_file_security_a == 0)
+ 	{
+@@ -868,7 +868,7 @@ set_file_security (const char *lpFileName,
+     }
+   if (w32_unicode_filenames)
+     {
+-      wchar_t filename_w[MAX_PATH];
++      wchar_t filename_w[W32_MAX_PATH];
+ 
+       if (g_b_init_set_file_security_w == 0)
+ 	{
+@@ -888,7 +888,7 @@ set_file_security (const char *lpFileName,
+     }
+   else
+     {
+-      char filename_a[MAX_PATH];
++      char filename_a[W32_MAX_PATH];
+ 
+       if (g_b_init_set_file_security_a == 0)
+ 	{
+@@ -927,7 +927,7 @@ set_named_security_info (LPCTSTR lpObjectName,
+     }
+   if (w32_unicode_filenames)
+     {
+-      wchar_t filename_w[MAX_PATH];
++      wchar_t filename_w[W32_MAX_PATH];
+ 
+       if (g_b_init_set_named_security_info_w == 0)
+ 	{
+@@ -948,7 +948,7 @@ set_named_security_info (LPCTSTR lpObjectName,
+     }
+   else
+     {
+-      char filename_a[MAX_PATH];
++      char filename_a[W32_MAX_PATH];
+ 
+       if (g_b_init_set_named_security_info_a == 0)
+ 	{
+@@ -1211,7 +1211,7 @@ create_symbolic_link (LPCSTR lpSymlinkFilename,
+     }
+   if (w32_unicode_filenames)
+     {
+-      wchar_t symfn_w[MAX_PATH], tgtfn_w[MAX_PATH];
++      wchar_t symfn_w[W32_MAX_PATH], tgtfn_w[W32_MAX_PATH];
+ 
+       if (g_b_init_create_symbolic_link_w == 0)
+ 	{
+@@ -1227,7 +1227,15 @@ create_symbolic_link (LPCSTR lpSymlinkFilename,
+ 	}
+ 
+       filename_to_utf16 (lpSymlinkFilename, symfn_w);
+-      filename_to_utf16 (lpTargetFileName, tgtfn_w);
++      /* The link holds a relative target as it is, so don't let
++	 filename_to_utf16 make a long one absolute.  */
++      if (IS_DIRECTORY_SEP (lpTargetFileName[0])
++	  || IS_DEVICE_SEP (lpTargetFileName[1]))
++	filename_to_utf16 (lpTargetFileName, tgtfn_w);
++      else if (!pMultiByteToWideChar (CP_UTF8, multiByteToWideCharFlags,
++				      lpTargetFileName, -1,
++				      tgtfn_w, W32_MAX_PATH))
++	tgtfn_w[0] = 0;
+       retval = s_pfn_Create_Symbolic_LinkW (symfn_w, tgtfn_w, dwFlags);
+       /* If we were denied creation of the symlink, try again after
+ 	 enabling the SeCreateSymbolicLinkPrivilege for our process.  */
+@@ -1246,7 +1254,7 @@ create_symbolic_link (LPCSTR lpSymlinkFilename,
+     }
+   else
+     {
+-      char symfn_a[MAX_PATH], tgtfn_a[MAX_PATH];
++      char symfn_a[W32_MAX_PATH], tgtfn_a[W32_MAX_PATH];
+ 
+       if (g_b_init_create_symbolic_link_a == 0)
+ 	{
+@@ -1578,7 +1586,9 @@ w32_valid_pointer_p (void *p, int size)
+    defined here must be in UTF-8 encoding, with only a few exceptions
+    reserved for a couple of special cases.  (Be sure to use
+    MAX_UTF8_PATH for char arrays that store UTF-8 encoded file names,
+-   as they can be much longer than MAX_PATH!)
++   as they can be much longer than MAX_PATH!)  A buffer for the result
++   of filename_to_utf16 or filename_to_ansi must have W32_MAX_PATH
++   elements.
+ 
+    The UTF-8 encoded file names cannot be passed to system APIs, as
+    Windows does not support that.  Therefore, they are converted
+@@ -1634,6 +1644,13 @@ w32_valid_pointer_p (void *p, int size)
+    codepage exist only on older systems, and in a build that doesn't use
+    the UCRT library.
+ 
++   . A name with more than about 250 characters needs a special form,
++     which starts with \\?\.  filename_to_utf16 produces it, and
++     filename_from_utf16 undoes that, so no Lisp code sees it.  Some
++     system calls don't accept this form; for them, pass the result of
++     filename_to_utf16 to w32_shorten_filename.  The calls that take
++     names in the ANSI codepage don't support long names at all.
++
+    . Environment variables stored in Vprocess_environment are encoded
+      in the ANSI codepage, so if getenv/egetenv is used for a variable
+      whose value is a file name or a list of directories, it needs to
+@@ -1763,16 +1780,64 @@ codepage_for_filenames (CPINFO *cp_info)
+   return file_name_codepage;
+ }
+ 
++/* If FN is too long for the traditional form of a file name, put it into
++   the form that starts with \\?\ and has no such limit.  Return 0, or -1
++   if the result doesn't fit into W32_MAX_PATH elements.
++
++   In that form, the system takes the name literally, so it must be
++   absolute and have no "." or ".." and no forward slashes.  */
++static int
++extend_long_filename (wchar_t *fn)
++{
++  wchar_t full[W32_MAX_PATH];
++  DWORD len;
++
++  /* The name of a directory must leave room for an 8+3 file name.  */
++  if (wcslen (fn) < MAX_PATH - 12
++      || wcsncmp (fn, L"\\\\?\\", 4) == 0
++      || wcsncmp (fn, L"\\\\.\\", 4) == 0)
++    return 0;
++
++  len = GetFullPathNameW (fn, W32_MAX_PATH, full, NULL);
++  /* Leave room for the prefix, and for the "\\*" that callers append.  */
++  if (len == 0 || len >= W32_MAX_PATH - 10)
++    {
++      errno = ENAMETOOLONG;
++      return -1;
++    }
++  if (full[0] == L'\\' && full[1] == L'\\')
++    {
++      wcscpy (fn, L"\\\\?\\UNC");
++      wcscat (fn, full + 1);
++    }
++  else
++    {
++      wcscpy (fn, L"\\\\?\\");
++      wcscat (fn, full);
++    }
++  return 0;
++}
++
++/* Convert FN_IN from UTF-8 to UTF-16 for a call to the system.  FN_OUT
++   must have W32_MAX_PATH elements.  Return 0, or set errno and return -1.
++   In that case FN_OUT is empty, so that callers which don't check for it
++   fail as well.  */
+ int
+ filename_to_utf16 (const char *fn_in, wchar_t *fn_out)
+ {
+   int result = pMultiByteToWideChar (CP_UTF8, multiByteToWideCharFlags, fn_in,
+-				     -1, fn_out, MAX_PATH);
++				     -1, fn_out, W32_MAX_PATH);
+ 
++  if (result && extend_long_filename (fn_out) != 0)
++    {
++      fn_out[0] = 0;
++      return -1;
++    }
+   if (!result)
+     {
+       DWORD err = GetLastError ();
+ 
++      fn_out[0] = 0;
+       switch (err)
+ 	{
+ 	case ERROR_INVALID_FLAGS:
+@@ -1780,6 +1845,8 @@ filename_to_utf16 (const char *fn_in, wchar_t *fn_out)
+ 	  errno = EINVAL;
+ 	  break;
+ 	case ERROR_INSUFFICIENT_BUFFER:
++	  errno = ENAMETOOLONG;
++	  break;
+ 	case ERROR_NO_UNICODE_TRANSLATION:
+ 	default:
+ 	  errno = ENOENT;
+@@ -1790,11 +1857,22 @@ filename_to_utf16 (const char *fn_in, wchar_t *fn_out)
+   return 0;
+ }
+ 
++/* Convert FN_IN from UTF-16 to UTF-8.  FN_OUT must have MAX_UTF8_PATH
++   elements.  This undoes what extend_long_filename does.  */
+ int
+ filename_from_utf16 (const wchar_t *fn_in, char *fn_out)
+ {
++  bool unc = wcsncmp (fn_in, L"\\\\?\\UNC\\", 8) == 0;
++
++  if (unc)
++    fn_in += 6;			/* The "C" becomes a backslash below.  */
++  else if (wcsncmp (fn_in, L"\\\\?\\", 4) == 0 && fn_in[4] && fn_in[5] == L':')
++    fn_in += 4;
++
+   int result = pWideCharToMultiByte (CP_UTF8, 0, fn_in, -1,
+ 				     fn_out, MAX_UTF8_PATH, NULL, NULL);
++  if (unc && result)
++    fn_out[0] = '\\';
+ 
+   if (!result)
+     {
+@@ -1820,19 +1898,22 @@ filename_from_utf16 (const wchar_t *fn_in, char *fn_out)
+ int
+ filename_to_ansi (const char *fn_in, char *fn_out)
+ {
+-  wchar_t fn_utf16[MAX_PATH];
++  wchar_t fn_utf16[W32_MAX_PATH];
+ 
+-  if (filename_to_utf16 (fn_in, fn_utf16) == 0)
++  fn_out[0] = '\0';
++  if (pMultiByteToWideChar (CP_UTF8, multiByteToWideCharFlags, fn_in,
++			    -1, fn_utf16, W32_MAX_PATH))
+     {
+       int result;
+       int codepage = codepage_for_filenames (NULL);
+ 
+       result  = pWideCharToMultiByte (codepage, 0, fn_utf16, -1,
+-				      fn_out, MAX_PATH, NULL, NULL);
++				      fn_out, W32_MAX_PATH, NULL, NULL);
+       if (!result)
+ 	{
+ 	  DWORD err = GetLastError ();
+ 
++	  fn_out[0] = '\0';
+ 	  switch (err)
+ 	    {
+ 	    case ERROR_INVALID_FLAGS:
+@@ -1840,6 +1921,8 @@ filename_to_ansi (const char *fn_in, char *fn_out)
+ 	      errno = EINVAL;
+ 	      break;
+ 	    case ERROR_INSUFFICIENT_BUFFER:
++	      errno = ENAMETOOLONG;
++	      break;
+ 	    case ERROR_NO_UNICODE_TRANSLATION:
+ 	    default:
+ 	      errno = ENOENT;
+@@ -1849,16 +1932,18 @@ filename_to_ansi (const char *fn_in, char *fn_out)
+ 	}
+       return 0;
+     }
++  errno = (GetLastError () == ERROR_INSUFFICIENT_BUFFER
++	   ? ENAMETOOLONG : ENOENT);
+   return -1;
+ }
+ 
+ int
+ filename_from_ansi (const char *fn_in, char *fn_out)
+ {
+-  wchar_t fn_utf16[MAX_PATH];
++  wchar_t fn_utf16[W32_MAX_PATH];
+   int codepage = codepage_for_filenames (NULL);
+   int result = pMultiByteToWideChar (codepage, multiByteToWideCharFlags, fn_in,
+-				     -1, fn_utf16, MAX_PATH);
++				     -1, fn_utf16, W32_MAX_PATH);
+ 
+   if (!result)
+     {
+@@ -1896,17 +1981,17 @@ w32_get_current_directory (char *cwd)
+      Does it matter anywhere in Emacs?  */
+   if (w32_unicode_filenames)
+     {
+-      wchar_t wstartup_dir[MAX_PATH];
++      wchar_t wstartup_dir[W32_MAX_PATH];
+ 
+-      if (!GetCurrentDirectoryW (MAX_PATH, wstartup_dir))
++      if (!GetCurrentDirectoryW (W32_MAX_PATH, wstartup_dir))
+ 	emacs_abort ();
+       filename_from_utf16 (wstartup_dir, cwd);
+     }
+   else
+     {
+-      char astartup_dir[MAX_PATH];
++      char astartup_dir[W32_MAX_PATH];
+ 
+-      if (!GetCurrentDirectoryA (MAX_PATH, astartup_dir))
++      if (!GetCurrentDirectoryA (W32_MAX_PATH, astartup_dir))
+ 	emacs_abort ();
+       filename_from_ansi (astartup_dir, cwd);
+     }
+@@ -2617,7 +2702,7 @@ get_long_basename (char * name, char * buf, int size)
+ 
+   if (w32_unicode_filenames)
+     {
+-      wchar_t fname_utf16[MAX_PATH];
++      wchar_t fname_utf16[W32_MAX_PATH];
+       WIN32_FIND_DATAW find_data_wide;
+ 
+       filename_to_utf16 (name, fname_utf16);
+@@ -2627,7 +2712,7 @@ get_long_basename (char * name, char * buf, int size)
+     }
+   else
+     {
+-      char fname_ansi[MAX_PATH];
++      char fname_ansi[W32_MAX_PATH];
+       WIN32_FIND_DATAA find_data_ansi;
+ 
+       filename_to_ansi (name, fname_ansi);
+@@ -2723,7 +2808,7 @@ w32_get_short_filename (const char * name, char * buf, int size)
+ {
+   if (w32_unicode_filenames)
+     {
+-      wchar_t name_utf16[MAX_PATH], short_name[MAX_PATH];
++      wchar_t name_utf16[W32_MAX_PATH], short_name[W32_MAX_PATH];
+       unsigned int retval;
+ 
+       filename_to_utf16 (name, name_utf16);
+@@ -2734,13 +2819,40 @@ w32_get_short_filename (const char * name, char * buf, int size)
+     }
+   else
+     {
+-      char name_ansi[MAX_PATH];
++      char name_ansi[W32_MAX_PATH];
+ 
+       filename_to_ansi (name, name_ansi);
+       return GetShortPathNameA (name_ansi, buf, size);
+     }
+ }
+ 
++/* Some parts of the system support no file name that is longer than
++   MAX_PATH, and not the form that filename_to_utf16 uses for one.  If FN
++   has that form, replace it with its 8+3 alias.  Return 0 if FN is then
++   short enough, else set errno and return -1.  */
++int
++w32_shorten_filename (wchar_t *fn)
++{
++  wchar_t alias[W32_MAX_PATH];
++  char alias_utf8[MAX_UTF8_PATH];
++  DWORD len;
++
++  if (wcsncmp (fn, L"\\\\?\\", 4) != 0)
++    return 0;
++  len = GetShortPathNameW (fn, alias, W32_MAX_PATH);
++  if (len > 0 && len < W32_MAX_PATH
++      /* This removes the prefix.  */
++      && filename_from_utf16 (alias, alias_utf8) == 0
++      && pMultiByteToWideChar (CP_UTF8, 0, alias_utf8, -1, alias, W32_MAX_PATH)
++      && wcslen (alias) < MAX_PATH - 2)
++    {
++      wcscpy (fn, alias);
++      return 0;
++    }
++  errno = ENAMETOOLONG;
++  return -1;
++}
++
+ /* Re-encode FILENAME, a UTF-8 encoded unibyte string, using the
+    MS-Windows ANSI codepage.  If FILENAME includes characters not
+    supported by the ANSI codepage, return the 8+3 alias of FILENAME,
+@@ -2753,14 +2865,14 @@ Lisp_Object
+ ansi_encode_filename (Lisp_Object filename)
+ {
+   Lisp_Object encoded_filename;
+-  char fname[MAX_PATH];
++  char fname[W32_MAX_PATH];
+ 
+   filename_to_ansi (SSDATA (filename), fname);
+   if (_mbspbrk (fname, "?"))
+     {
+-      char shortname[MAX_PATH];
++      char shortname[W32_MAX_PATH];
+ 
+-      if (w32_get_short_filename (SSDATA (filename), shortname, MAX_PATH))
++      if (w32_get_short_filename (SSDATA (filename), shortname, W32_MAX_PATH))
+ 	{
+ 	  dostounix_filename (shortname);
+ 	  encoded_filename = build_string (shortname);
+@@ -2920,7 +3032,7 @@ init_environment (char ** argv)
+     LPBYTE lpval;
+     DWORD dwType;
+     char locale_name[32];
+-    char default_home[MAX_PATH];
++    char default_home[W32_MAX_PATH];
+     int appdata = 0;
+ 
+     static const struct env_entry
+@@ -3026,15 +3138,15 @@ init_environment (char ** argv)
+         }
+     }
+ 
+-#define SET_ENV_BUF_SIZE (4 * MAX_PATH)	/* to cover EMACSLOADPATH */
++#define SET_ENV_BUF_SIZE (4 * W32_MAX_PATH)	/* to cover EMACSLOADPATH */
+ 
+     /* Treat emacs_dir specially: set it unconditionally based on our
+        location.  */
+     {
+       char *p;
+-      char modname[MAX_PATH];
++      char modname[W32_MAX_PATH];
+ 
+-      if (!GetModuleFileNameA (NULL, modname, MAX_PATH))
++      if (!GetModuleFileNameA (NULL, modname, W32_MAX_PATH))
+ 	emacs_abort ();
+       if ((p = _mbsrchr (modname, '\\')) == NULL)
+ 	emacs_abort ();
+@@ -3083,7 +3195,7 @@ init_environment (char ** argv)
+ 		    /* Look for cmdproxy.exe in every directory in
+ 		       PATH_EXEC.  FIXME: This does not find cmdproxy
+ 		       in nt/ when we run uninstalled.  */
+-		    char fname[MAX_PATH];
++		    char fname[W32_MAX_PATH];
+ 		    const char *pstart = PATH_EXEC, *pend;
+ 
+ 		    do {
+@@ -3198,9 +3310,9 @@ init_environment (char ** argv)
+   w32_get_current_directory (startup_dir);
+ 
+   {
+-    static char modname[MAX_PATH];
++    static char modname[W32_MAX_PATH];
+ 
+-    if (!GetModuleFileNameA (NULL, modname, MAX_PATH))
++    if (!GetModuleFileNameA (NULL, modname, W32_MAX_PATH))
+       emacs_abort ();
+     argv[0] = modname;
+   }
+@@ -3364,8 +3476,8 @@ GetCachedVolumeInformation (char * root_dir)
+ {
+   volume_info_data * info;
+   char default_root[ MAX_UTF8_PATH ];
+-  char  name[MAX_PATH+1];
+-  char  type[MAX_PATH+1];
++  char  name[W32_MAX_PATH+1];
++  char  type[W32_MAX_PATH+1];
+ 
+   /* NULL for root_dir means use root from current directory.  */
+   if (root_dir == NULL)
+@@ -3417,9 +3529,9 @@ GetCachedVolumeInformation (char * root_dir)
+       /* Info is not cached, or is stale. */
+       if (w32_unicode_filenames)
+ 	{
+-	  wchar_t root_w[MAX_PATH];
+-	  wchar_t  name_w[MAX_PATH+1];
+-	  wchar_t  type_w[MAX_PATH+1];
++	  wchar_t root_w[W32_MAX_PATH];
++	  wchar_t  name_w[W32_MAX_PATH+1];
++	  wchar_t  type_w[W32_MAX_PATH+1];
+ 
+ 	  filename_to_utf16 (root_dir, root_w);
+ 	  if (!GetVolumeInformationW (root_w,
+@@ -3436,9 +3548,9 @@ GetCachedVolumeInformation (char * root_dir)
+ 	}
+       else
+ 	{
+-	  char root_a[MAX_PATH];
+-	  char  name_a[MAX_PATH+1];
+-	  char  type_a[MAX_PATH+1];
++	  char root_a[W32_MAX_PATH];
++	  char  name_a[W32_MAX_PATH+1];
++	  char  type_a[W32_MAX_PATH+1];
+ 
+ 	  filename_to_ansi (root_dir, root_a);
+ 	  if (!GetVolumeInformationA (root_a,
+@@ -3758,7 +3870,7 @@ sys_readdir (DIR *dirp)
+ 	 symlink.  */
+       if (w32_unicode_filenames)
+ 	{
+-	  wchar_t fnw[MAX_PATH + 2];
++	  wchar_t fnw[W32_MAX_PATH + 2];
+ 
+ 	  filename_to_utf16 (filename, fnw);
+ 	  if (!last_slash)
+@@ -3768,7 +3880,7 @@ sys_readdir (DIR *dirp)
+ 	}
+       else
+ 	{
+-	  char fna[MAX_PATH + 2];
++	  char fna[W32_MAX_PATH + 2];
+ 
+ 	  filename_to_ansi (filename, fna);
+ 	  if (!last_slash)
+@@ -3840,7 +3952,7 @@ sys_readdir (DIR *dirp)
+     {
+       if (downcase || dir_is_fat)
+ 	{
+-	  wchar_t tem[MAX_PATH];
++	  wchar_t tem[W32_MAX_PATH];
+ 
+ 	  wcscpy (tem, dir_find_data_w.cFileName);
+ 	  CharLowerW (tem);
+@@ -3852,7 +3964,7 @@ sys_readdir (DIR *dirp)
+     }
+   else
+     {
+-      char tem[MAX_PATH];
++      char tem[W32_MAX_PATH];
+ 
+       /* If the file name in cFileName[] includes `?' characters, it
+ 	 means the original file name used characters that cannot be
+@@ -3895,7 +4007,7 @@ open_unc_volume (const char *path)
+   if (w32_unicode_filenames)
+     {
+       NETRESOURCEW nrw;
+-      wchar_t fnw[MAX_PATH];
++      wchar_t fnw[W32_MAX_PATH];
+ 
+       nrw.dwScope = RESOURCE_GLOBALNET;
+       nrw.dwType = RESOURCETYPE_DISK;
+@@ -3913,7 +4025,7 @@ open_unc_volume (const char *path)
+   else
+     {
+       NETRESOURCEA nra;
+-      char fna[MAX_PATH];
++      char fna[W32_MAX_PATH];
+ 
+       nra.dwScope = RESOURCE_GLOBALNET;
+       nra.dwType = RESOURCETYPE_DISK;
+@@ -4058,7 +4170,7 @@ logon_network_drive (const char *path)
+   if (w32_unicode_filenames)
+     {
+       NETRESOURCEW resourcew;
+-      wchar_t share_w[MAX_PATH];
++      wchar_t share_w[W32_MAX_PATH];
+ 
+       resourcew.dwScope = RESOURCE_GLOBALNET;
+       resourcew.dwType = RESOURCETYPE_DISK;
+@@ -4074,7 +4186,7 @@ logon_network_drive (const char *path)
+   else
+     {
+       NETRESOURCEA resourcea;
+-      char share_a[MAX_PATH];
++      char share_a[W32_MAX_PATH];
+ 
+       resourcea.dwScope = RESOURCE_GLOBALNET;
+       resourcea.dwType = RESOURCETYPE_DISK;
+@@ -4122,14 +4234,14 @@ access_attrs (const char *file)
+ 
+   if (w32_unicode_filenames)
+     {
+-      wchar_t file_w[MAX_PATH];
++      wchar_t file_w[W32_MAX_PATH];
+ 
+       filename_to_utf16 (file, file_w);
+       attrs = GetFileAttributesW (file_w);
+     }
+   else
+     {
+-      char file_a[MAX_PATH];
++      char file_a[W32_MAX_PATH];
+ 
+       filename_to_ansi (file, file_a);
+       attrs = GetFileAttributesA (file_a);
+@@ -4263,13 +4375,13 @@ w32_accessible_directory_p (const char *dirname, ptrdiff_t dirlen)
+   if (is_unc_volume (dirname))
+     {
+       void *read_result = NULL;
+-      wchar_t fnw[MAX_PATH];
+-      char fna[MAX_PATH];
++      wchar_t fnw[W32_MAX_PATH];
++      char fna[W32_MAX_PATH];
+ 
+       dh = open_unc_volume (dirname);
+       if (dh != INVALID_HANDLE_VALUE)
+ 	{
+-	  read_result = read_unc_volume (dh, fnw, fna, MAX_PATH);
++	  read_result = read_unc_volume (dh, fnw, fna, W32_MAX_PATH);
+ 	  close_unc_volume (dh);
+ 	}
+       /* Treat empty volumes as accessible.  */
+@@ -4284,7 +4396,7 @@ w32_accessible_directory_p (const char *dirname, ptrdiff_t dirlen)
+      opens the directory that is the target of a symlink.  */
+   if (w32_unicode_filenames)
+     {
+-      wchar_t pat_w[MAX_PATH + 2];
++      wchar_t pat_w[W32_MAX_PATH + 2];
+       WIN32_FIND_DATAW dfd_w;
+ 
+       filename_to_utf16 (pattern, pat_w);
+@@ -4295,7 +4407,7 @@ w32_accessible_directory_p (const char *dirname, ptrdiff_t dirlen)
+     }
+   else
+     {
+-      char pat_a[MAX_PATH + 2];
++      char pat_a[W32_MAX_PATH + 2];
+       WIN32_FIND_DATAA dfd_a;
+ 
+       filename_to_ansi (pattern, pat_a);
+@@ -4348,7 +4460,7 @@ w32_accessible_directory_p (const char *dirname, ptrdiff_t dirlen)
+ static int
+ sys_access (const char *fname, int mode)
+ {
+-  char fname_copy[MAX_PATH], *p;
++  char fname_copy[W32_MAX_PATH], *p;
+   DWORD attributes;
+ 
+   strcpy (fname_copy, fname);
+@@ -4406,7 +4518,7 @@ sys_chdir (const char * path)
+   path = map_w32_filename (path, NULL);
+   if (w32_unicode_filenames)
+     {
+-      wchar_t newdir_w[MAX_PATH];
++      wchar_t newdir_w[W32_MAX_PATH];
+ 
+       if (filename_to_utf16 (path, newdir_w) == 0)
+ 	return _wchdir (newdir_w);
+@@ -4414,7 +4526,7 @@ sys_chdir (const char * path)
+     }
+   else
+     {
+-      char newdir_a[MAX_PATH];
++      char newdir_a[W32_MAX_PATH];
+ 
+       if (filename_to_ansi (path, newdir_a) == 0)
+ 	return _chdir (newdir_a);
+@@ -4427,14 +4539,14 @@ chmod_worker (const char * path, int mode)
+ {
+   if (w32_unicode_filenames)
+     {
+-      wchar_t path_w[MAX_PATH];
++      wchar_t path_w[W32_MAX_PATH];
+ 
+       filename_to_utf16 (path, path_w);
+       return _wchmod (path_w, mode);
+     }
+   else
+     {
+-      char path_a[MAX_PATH];
++      char path_a[W32_MAX_PATH];
+ 
+       filename_to_ansi (path, path_a);
+       return _chmod (path_a, mode);
+@@ -4461,14 +4573,14 @@ sys_creat (const char * path, int mode)
+   path = map_w32_filename (path, NULL);
+   if (w32_unicode_filenames)
+     {
+-      wchar_t path_w[MAX_PATH];
++      wchar_t path_w[W32_MAX_PATH];
+ 
+       filename_to_utf16 (path, path_w);
+       return _wcreat (path_w, mode);
+     }
+   else
+     {
+-      char path_a[MAX_PATH];
++      char path_a[W32_MAX_PATH];
+ 
+       filename_to_ansi (path, path_a);
+       return _creat (path_a, mode);
+@@ -4515,14 +4627,14 @@ sys_fopen (const char * path, const char * mode)
+   path = map_w32_filename (path, NULL);
+   if (w32_unicode_filenames)
+     {
+-      wchar_t path_w[MAX_PATH];
++      wchar_t path_w[W32_MAX_PATH];
+ 
+       filename_to_utf16 (path, path_w);
+       fd = _wopen (path_w, oflag | _O_NOINHERIT, 0644);
+     }
+   else
+     {
+-      char path_a[MAX_PATH];
++      char path_a[W32_MAX_PATH];
+ 
+       filename_to_ansi (path, path_a);
+       fd = _open (path_a, oflag | _O_NOINHERIT, 0644);
+@@ -4540,8 +4652,8 @@ sys_link (const char * old, const char * new)
+   HANDLE fileh;
+   int   result = -1;
+   char oldname[MAX_UTF8_PATH], newname[MAX_UTF8_PATH];
+-  wchar_t oldname_w[MAX_PATH];
+-  char oldname_a[MAX_PATH];
++  wchar_t oldname_w[W32_MAX_PATH];
++  char oldname_a[W32_MAX_PATH];
+ 
+   if (old == NULL || new == NULL)
+     {
+@@ -4577,14 +4689,11 @@ sys_link (const char * old, const char * new)
+ 
+       struct {
+ 	WIN32_STREAM_ID wid;
+-	WCHAR wbuffer[MAX_PATH];	/* extra space for link name */
++	WCHAR wbuffer[W32_MAX_PATH];	/* extra space for link name */
+       } data;
+ 
+-      /* We used to pass MB_PRECOMPOSED as the 2nd arg here, but MSDN
+-	 indicates that flag is unsupported for CP_UTF8, and OTOH says
+-	 it is the default anyway.  */
+-      wlen = pMultiByteToWideChar (CP_UTF8, 0, newname, -1,
+-				   data.wid.cStreamName, MAX_PATH);
++      wlen = (filename_to_utf16 (newname, data.wid.cStreamName) == 0
++	      ? wcslen (data.wid.cStreamName) + 1 : 0);
+       if (wlen > 0)
+ 	{
+ 	  LPVOID context = NULL;
+@@ -4659,14 +4768,14 @@ sys_mkdir (const char * path, mode_t mode)
+ 
+   if (w32_unicode_filenames)
+     {
+-      wchar_t path_w[MAX_PATH];
++      wchar_t path_w[W32_MAX_PATH];
+ 
+       filename_to_utf16 (path, path_w);
+       return _wmkdir (path_w);
+     }
+   else
+     {
+-      char path_a[MAX_PATH];
++      char path_a[W32_MAX_PATH];
+ 
+       filename_to_ansi (path, path_a);
+       return _mkdir (path_a);
+@@ -4681,7 +4790,7 @@ sys_open (const char * path, int oflag, int mode)
+ 
+   if (w32_unicode_filenames)
+     {
+-      wchar_t mpath_w[MAX_PATH];
++      wchar_t mpath_w[W32_MAX_PATH];
+ 
+       filename_to_utf16 (mpath, mpath_w);
+       /* If possible, try to open file without _O_CREAT, to be able to
+@@ -4702,7 +4811,7 @@ sys_open (const char * path, int oflag, int mode)
+     }
+   else
+     {
+-      char mpath_a[MAX_PATH];
++      char mpath_a[W32_MAX_PATH];
+ 
+       filename_to_ansi (mpath, mpath_a);
+       if ((oflag & (_O_CREAT | _O_EXCL)) != (_O_CREAT | _O_EXCL))
+@@ -4779,11 +4888,11 @@ int
+ sys_rename_replace (const char *oldname, const char *newname, BOOL force)
+ {
+   BOOL result;
+-  char temp[MAX_UTF8_PATH], temp_a[MAX_PATH + 15]; /* "+ 15": pacify GCC */
++  char temp[MAX_UTF8_PATH], temp_a[W32_MAX_PATH + 15]; /* "+ 15": pacify GCC */
+   int newname_dev;
+   int oldname_dev;
+   bool have_temp_a = false;
+-  char oldname_a[MAX_PATH];
++  char oldname_a[W32_MAX_PATH];
+ 
+   /* MoveFile on Windows 95 doesn't correctly change the short file name
+      alias in a number of circumstances (it is not easy to predict when
+@@ -4864,7 +4973,7 @@ sys_rename_replace (const char *oldname, const char *newname, BOOL force)
+ 
+   if (w32_unicode_filenames)
+     {
+-      wchar_t temp_w[MAX_PATH], newname_w[MAX_PATH];
++      wchar_t temp_w[W32_MAX_PATH], newname_w[W32_MAX_PATH];
+ 
+       filename_to_utf16 (temp, temp_w);
+       filename_to_utf16 (newname, newname_w);
+@@ -4927,7 +5036,7 @@ sys_rename_replace (const char *oldname, const char *newname, BOOL force)
+     }
+   else
+     {
+-      char newname_a[MAX_PATH];
++      char newname_a[W32_MAX_PATH];
+ 
+       if (!have_temp_a)
+ 	filename_to_ansi (temp, temp_a);
+@@ -5013,14 +5122,14 @@ sys_rmdir (const char * path)
+ 
+   if (w32_unicode_filenames)
+     {
+-      wchar_t path_w[MAX_PATH];
++      wchar_t path_w[W32_MAX_PATH];
+ 
+       filename_to_utf16 (path, path_w);
+       return _wrmdir (path_w);
+     }
+   else
+     {
+-      char path_a[MAX_PATH];
++      char path_a[W32_MAX_PATH];
+ 
+       filename_to_ansi (path, path_a);
+       return _rmdir (path_a);
+@@ -5036,7 +5145,7 @@ sys_unlink (const char * path)
+ 
+   if (w32_unicode_filenames)
+     {
+-      wchar_t path_w[MAX_PATH];
++      wchar_t path_w[W32_MAX_PATH];
+ 
+       filename_to_utf16 (path, path_w);
+       /* On Unix, unlink works without write permission.  */
+@@ -5054,7 +5163,7 @@ sys_unlink (const char * path)
+     }
+   else
+     {
+-      char path_a[MAX_PATH];
++      char path_a[W32_MAX_PATH];
+ 
+       filename_to_ansi (path, path_a);
+       _chmod (path_a, 0666);
+@@ -5375,8 +5484,8 @@ stat_worker (const char * path, struct stat * buf, int follow_symlinks)
+   DWORD access_rights = 0;
+   DWORD fattrs = 0, serialnum = 0, fs_high = 0, fs_low = 0, nlinks = 1;
+   FILETIME ctime, atime, wtime;
+-  wchar_t name_w[MAX_PATH];
+-  char name_a[MAX_PATH];
++  wchar_t name_w[W32_MAX_PATH];
++  char name_a[W32_MAX_PATH];
+ 
+   if (path == NULL || buf == NULL)
+     {
+@@ -5992,7 +6101,7 @@ utimensat (int fd, const char *name, const struct timespec times[2], int flag)
+     flags_and_attrs |= FILE_FLAG_OPEN_REPARSE_POINT;
+   if (w32_unicode_filenames)
+     {
+-      wchar_t name_utf16[MAX_PATH];
++      wchar_t name_utf16[W32_MAX_PATH];
+ 
+       if (filename_to_utf16 (name, name_utf16) != 0)
+ 	return -1;	/* errno set by filename_to_utf16 */
+@@ -6007,7 +6116,7 @@ utimensat (int fd, const char *name, const struct timespec times[2], int flag)
+     }
+   else
+     {
+-      char name_ansi[MAX_PATH];
++      char name_ansi[W32_MAX_PATH];
+ 
+       if (filename_to_ansi (name, name_ansi) != 0)
+ 	return -1;	/* errno set by filename_to_ansi */
+@@ -6244,8 +6353,8 @@ static int
+ is_symlink (const char *filename)
+ {
+   DWORD attrs;
+-  wchar_t filename_w[MAX_PATH];
+-  char filename_a[MAX_PATH];
++  wchar_t filename_w[W32_MAX_PATH];
++  char filename_a[W32_MAX_PATH];
+   WIN32_FIND_DATAW wfdw;
+   WIN32_FIND_DATAA wfda;
+   HANDLE fh;
+@@ -6374,7 +6483,7 @@ readlink (const char *name, char *buf, size_t buf_size)
+      and directory symlinks.  */
+   if (w32_unicode_filenames)
+     {
+-      wchar_t path_w[MAX_PATH];
++      wchar_t path_w[W32_MAX_PATH];
+ 
+       filename_to_utf16 (path, path_w);
+       sh = CreateFileW (path_w, 0, 0, NULL, OPEN_EXISTING,
+@@ -6384,7 +6493,7 @@ readlink (const char *name, char *buf, size_t buf_size)
+     }
+   else
+     {
+-      char path_a[MAX_PATH];
++      char path_a[W32_MAX_PATH];
+ 
+       filename_to_ansi (path, path_a);
+       sh = CreateFileA (path_a, 0, 0, NULL, OPEN_EXISTING,
+@@ -6510,8 +6619,8 @@ chase_symlinks (const char *file)
+ {
+   static char target[MAX_UTF8_PATH];
+   char link[MAX_UTF8_PATH];
+-  wchar_t target_w[MAX_PATH], link_w[MAX_PATH];
+-  char target_a[MAX_PATH], link_a[MAX_PATH];
++  wchar_t target_w[W32_MAX_PATH], link_w[W32_MAX_PATH];
++  char target_a[W32_MAX_PATH], link_a[W32_MAX_PATH];
+   ssize_t res, link_len;
+   int loop_count = 0;
+ 
+@@ -6520,19 +6629,19 @@ chase_symlinks (const char *file)
+ 
+   if (w32_unicode_filenames)
+     {
+-      wchar_t file_w[MAX_PATH];
++      wchar_t file_w[W32_MAX_PATH];
+ 
+       filename_to_utf16 (file, file_w);
+-      if (GetFullPathNameW (file_w, MAX_PATH, link_w, NULL) == 0)
++      if (GetFullPathNameW (file_w, W32_MAX_PATH, link_w, NULL) == 0)
+ 	return (char *)file;
+       filename_from_utf16 (link_w, link);
+     }
+   else
+     {
+-      char file_a[MAX_PATH];
++      char file_a[W32_MAX_PATH];
+ 
+       filename_to_ansi (file, file_a);
+-      if (GetFullPathNameA (file_a, MAX_PATH, link_a, NULL) == 0)
++      if (GetFullPathNameA (file_a, W32_MAX_PATH, link_a, NULL) == 0)
+ 	return (char *)file;
+       filename_from_ansi (link_a, link);
+     }
+@@ -6567,14 +6676,14 @@ chase_symlinks (const char *file)
+ 	if (w32_unicode_filenames)
+ 	  {
+ 	    filename_to_utf16 (target, target_w);
+-	    link_len = GetFullPathNameW (target_w, MAX_PATH, link_w, NULL);
++	    link_len = GetFullPathNameW (target_w, W32_MAX_PATH, link_w, NULL);
+ 	    if (link_len > 0)
+ 	      filename_from_utf16 (link_w, link);
+ 	  }
+ 	else
+ 	  {
+ 	    filename_to_ansi (target, target_a);
+-	    link_len = GetFullPathNameA (target_a, MAX_PATH, link_a, NULL);
++	    link_len = GetFullPathNameA (target_a, W32_MAX_PATH, link_a, NULL);
+ 	    if (link_len > 0)
+ 	      filename_from_ansi (link_a, link);
+ 	  }
+@@ -6933,8 +7042,8 @@ w32_copy_file (const char *from, const char *to,
+ {
+   acl_t acl = NULL;
+   BOOL copy_result;
+-  wchar_t from_w[MAX_PATH], to_w[MAX_PATH];
+-  char from_a[MAX_PATH], to_a[MAX_PATH];
++  wchar_t from_w[W32_MAX_PATH], to_w[W32_MAX_PATH];
++  char from_a[W32_MAX_PATH], to_a[W32_MAX_PATH];
+ 
+   /* We ignore preserve_ownership for now.  */
+   preserve_ownership = preserve_ownership;
+@@ -10409,21 +10518,21 @@ w32_delayed_load (Lisp_Object library_id)
+ 	    dll = ENCODE_FILE (dll);
+ 	    if (w32_unicode_filenames)
+ 	      {
+-		wchar_t name_w[MAX_PATH];
++		wchar_t name_w[W32_MAX_PATH];
+ 
+ 		filename_to_utf16 (SSDATA (dll), name_w);
+ 		dll_handle = LoadLibraryW (name_w);
+ 		if (dll_handle)
+ 		  {
+ 		    res = GetModuleFileNameW (dll_handle, name_w,
+-					      sizeof (name_w));
++					      ARRAYELTS (name_w));
+ 		    if (res > 0)
+ 		      filename_from_utf16 (name_w, name);
+ 		  }
+ 	      }
+ 	    else
+ 	      {
+-		char name_a[MAX_PATH];
++		char name_a[W32_MAX_PATH];
+ 
+ 		filename_to_ansi (SSDATA (dll), name_a);
+ 		dll_handle = LoadLibraryA (name_a);
+@@ -10819,13 +10928,13 @@ w32_relocate (const char *epath_dir)
+ {
+   if (strncmp (epath_dir, "%emacs_dir%/", 12) == 0)
+     {
+-      static char relocated_dir[MAX_PATH];
++      static char relocated_dir[W32_MAX_PATH];
+ 
+       /* Replace "%emacs_dir%" with the parent of the directory where
+ 	 our binary lives.  Note that init_environment was not yet
+ 	 called, so we cannot rely on emacs_dir being set in the
+ 	 environment.  */
+-      if (GetModuleFileNameA (NULL, relocated_dir, MAX_PATH))
++      if (GetModuleFileNameA (NULL, relocated_dir, W32_MAX_PATH))
+ 	{
+ 	  char *p = _mbsrchr (relocated_dir, '\\');
+ 
+@@ -10852,8 +10961,8 @@ w32_relocate (const char *epath_dir)
+ char *
+ w32_my_exename (void)
+ {
+-  static char exename[MAX_PATH];
+-  if (!GetModuleFileNameA (NULL, exename, MAX_PATH))
++  static char exename[W32_MAX_PATH];
++  if (!GetModuleFileNameA (NULL, exename, W32_MAX_PATH))
+     return NULL;
+   /* The caller expects us to resolve all possible symlinks in the
+      last component of exename, i.e. if the executable itself is a
+@@ -10889,19 +10998,19 @@ realpath (const char *file_name, char *resolved_name)
+ 	 we return a canonical file name.  */
+       if (w32_unicode_filenames)
+ 	{
+-	  wchar_t file_w[MAX_PATH], tgt_w[MAX_PATH];
++	  wchar_t file_w[W32_MAX_PATH], tgt_w[W32_MAX_PATH];
+ 
+ 	  filename_to_utf16 (file_name, file_w);
+-	  if (GetFullPathNameW (file_w, MAX_PATH, tgt_w, NULL) == 0)
++	  if (GetFullPathNameW (file_w, W32_MAX_PATH, tgt_w, NULL) == 0)
+ 	    return NULL;
+ 	  filename_from_utf16 (tgt_w, target);
+ 	}
+       else
+ 	{
+-	  char file_a[MAX_PATH], tgt_a[MAX_PATH];
++	  char file_a[W32_MAX_PATH], tgt_a[W32_MAX_PATH];
+ 
+ 	  filename_to_ansi (file_name, file_a);
+-	  if (GetFullPathNameA (file_a, MAX_PATH, tgt_a, NULL) == 0)
++	  if (GetFullPathNameA (file_a, W32_MAX_PATH, tgt_a, NULL) == 0)
+ 	    return NULL;
+ 	  filename_from_ansi (tgt_a, target);
+ 	}
+diff --git a/src/w32.h b/src/w32.h
+index 90d67d4..311d092 100644
+--- a/src/w32.h
++++ b/src/w32.h
+@@ -207,6 +207,7 @@ extern int  filename_from_ansi (const char *, char *);
+ extern int  filename_to_ansi (const char *, char *);
+ extern int  filename_from_utf16 (const wchar_t *, char *);
+ extern int  filename_to_utf16 (const char *, wchar_t *);
++extern int  w32_shorten_filename (wchar_t *);
+ extern Lisp_Object w32_get_internal_run_time (void);
+ extern void w32_init_file_name_codepage (void);
+ extern int  codepage_for_filenames (CPINFO *);
+diff --git a/src/w32fns.c b/src/w32fns.c
+index 1749f2b..047c561 100644
+--- a/src/w32fns.c
++++ b/src/w32fns.c
+@@ -8291,8 +8291,8 @@ DEFUN ("x-file-dialog", Fx_file_dialog, Sx_file_dialog, 2, 5, 0,
+       DWORD FlagsEx;
+ #endif /* < win2k */
+   } new_file_details_a;
+-  wchar_t filename_buf_w[MAX_PATH + 1], dir_w[MAX_PATH];
+-  char filename_buf_a[MAX_PATH + 1], dir_a[MAX_PATH];
++  wchar_t filename_buf_w[W32_MAX_PATH + 1], dir_w[W32_MAX_PATH];
++  char filename_buf_a[W32_MAX_PATH + 1], dir_a[W32_MAX_PATH];
+   OPENFILENAMEW * file_details_w = &new_file_details_w.details;
+   OPENFILENAMEA * file_details_a = &new_file_details_a.details;
+   int use_unicode = w32_unicode_filenames;
+@@ -8357,12 +8357,13 @@ DEFUN ("x-file-dialog", Fx_file_dialog, Sx_file_dialog, 2, 5, 0,
+       report_file_error ("filename too long", default_filename);
+     if (w32_unicode_filenames)
+       {
++	/* The dialog supports no long names.  */
+ 	filename_to_utf16 (SSDATA (dir), dir_w);
++	if (w32_shorten_filename (dir_w) != 0)
++	  dir_w[0] = 0;
+ 	if (filename_to_utf16 (SSDATA (filename), filename_buf_w) != 0)
+ 	  {
+-	    /* filename_to_utf16 sets errno to ENOENT when the file
+-	       name is too long or cannot be converted to UTF-16.  */
+-	    if (errno == ENOENT && filename_buf_w[MAX_PATH - 1] != 0)
++	    if (errno == ENAMETOOLONG)
+ 	      report_file_error ("filename too long", default_filename);
+ 	  }
+ 	len = pMultiByteToWideChar (CP_UTF8, multiByteToWideCharFlags,
+@@ -8378,9 +8379,7 @@ DEFUN ("x-file-dialog", Fx_file_dialog, Sx_file_dialog, 2, 5, 0,
+ 	filename_to_ansi (SSDATA (dir), dir_a);
+ 	if (filename_to_ansi (SSDATA (filename), filename_buf_a) != '\0')
+ 	  {
+-	    /* filename_to_ansi sets errno to ENOENT when the file
+-	       name is too long or cannot be converted to UTF-16.  */
+-	    if (errno == ENOENT && filename_buf_a[MAX_PATH - 1] != 0)
++	    if (errno == ENAMETOOLONG)
+ 	      report_file_error ("filename too long", default_filename);
+ 	  }
+ 	len = pMultiByteToWideChar (CP_UTF8, multiByteToWideCharFlags,
+@@ -8588,10 +8587,10 @@ DEFUN ("system-move-file-to-trash", Fsystem_move_file_to_trash,
+       if (w32_unicode_filenames && os_subtype != OS_SUBTYPE_9X)
+ 	{
+ 	  SHFILEOPSTRUCTW file_op_w;
+-	  /* We need one more element beyond MAX_PATH because this is
++	  /* We need one more element beyond W32_MAX_PATH because this is
+ 	     a list of file names, with the last element double-null
+ 	     terminated. */
+-	  wchar_t tmp_path_w[MAX_PATH + 1];
++	  wchar_t tmp_path_w[W32_MAX_PATH + 1];
+ 
+ 	  memset (tmp_path_w, 0, sizeof (tmp_path_w));
+ 	  filename_to_utf16 (path, tmp_path_w);
+@@ -8599,6 +8598,11 @@ DEFUN ("system-move-file-to-trash", Fsystem_move_file_to_trash,
+ 	  /* On Windows, write permission is required to delete/move files.  */
+ 	  _wchmod (tmp_path_w, 0666);
+ 
++	  /* The Recycle Bin supports no long names.  */
++	  if (w32_shorten_filename (tmp_path_w) != 0)
++	    report_file_error ("Moving to the Recycle Bin", list1 (filename));
++	  tmp_path_w[wcslen (tmp_path_w) + 1] = 0;
++
+ 	  memset (&file_op_w, 0, sizeof (file_op_w));
+ 	  file_op_w.hwnd = HWND_DESKTOP;
+ 	  file_op_w.wFunc = FO_DELETE;
+@@ -8615,7 +8619,7 @@ DEFUN ("system-move-file-to-trash", Fsystem_move_file_to_trash,
+       else
+ 	{
+ 	  SHFILEOPSTRUCTA file_op_a;
+-	  char tmp_path_a[MAX_PATH + 1];
++	  char tmp_path_a[W32_MAX_PATH + 1];
+ 
+ 	  memset (tmp_path_a, 0, sizeof (tmp_path_a));
+ 	  filename_to_ansi (path, tmp_path_a);
+@@ -8893,12 +8897,14 @@ a ShowWindow flag:
+ 			SSDATA (document), -1, doc_w, doclen);
+   if (use_unicode && pfnShellExecuteExW)
+     {
+-      wchar_t current_dir_w[MAX_PATH];
++      wchar_t current_dir_w[W32_MAX_PATH];
+       SHELLEXECUTEINFOW shexinfo_w;
+ 
+       /* Encode the current directory and parameters, and convert
+ 	 operation to UTF-16.  */
+       filename_to_utf16 (SSDATA (current_dir), current_dir_w);
++      if (w32_shorten_filename (current_dir_w) != 0)
++	report_file_error ("Using directory", current_dir);
+       if (STRINGP (parameters))
+ 	{
+ 	  int len;
+@@ -8948,7 +8954,7 @@ a ShowWindow flag:
+     }
+   else
+     {
+-      char current_dir_a[MAX_PATH];
++      char current_dir_a[W32_MAX_PATH];
+       SHELLEXECUTEINFOA shexinfo_a;
+       int codepage = codepage_for_filenames (NULL);
+       int ldoc_a = pWideCharToMultiByte (codepage, 0, doc_w, -1, NULL, 0,
+@@ -9787,8 +9793,8 @@ DEFUN ("file-system-info", Ffile_system_info, Sfile_system_info, 1, 1, 0,
+     /* On Windows, we may need to specify the root directory of the
+        volume holding FILENAME.  */
+     char rootname[MAX_UTF8_PATH];
+-    wchar_t rootname_w[MAX_PATH];
+-    char rootname_a[MAX_PATH];
++    wchar_t rootname_w[W32_MAX_PATH];
++    char rootname_a[W32_MAX_PATH];
+     char *name = SSDATA (encoded);
+     BOOL result;
+ 
+@@ -10464,7 +10470,7 @@ add_tray_notification (struct frame *f, const char *icon, const char *tip,
+ 	{
+ 	  if (w32_unicode_filenames)
+ 	    {
+-	      wchar_t icon_w[MAX_PATH];
++	      wchar_t icon_w[W32_MAX_PATH];
+ 
+ 	      if (filename_to_utf16 (icon, icon_w) != 0)
+ 		{
+@@ -10476,7 +10482,7 @@ add_tray_notification (struct frame *f, const char *icon, const char *tip,
+ 	    }
+ 	  else
+ 	    {
+-	      char icon_a[MAX_PATH];
++	      char icon_a[W32_MAX_PATH];
+ 
+ 	      if (filename_to_ansi (icon, icon_a) != 0)
+ 		{
+@@ -10960,7 +10966,7 @@ DEFUN ("w32-set-wallpaper", Fw32_set_wallpaper, Sw32_set_wallpaper, 1, 1, 0,
+      image file names that can be encoded by the system codepage.  */
+   if (w32_unicode_filenames && system_parameters_info_w_fn)
+     {
+-      wchar_t fname_w[MAX_PATH];
++      wchar_t fname_w[W32_MAX_PATH];
+ 
+       if (filename_to_utf16 (fname, fname_w) != 0)
+ 	err = ERROR_FILE_NOT_FOUND;
+@@ -10970,7 +10976,7 @@ DEFUN ("w32-set-wallpaper", Fw32_set_wallpaper, Sw32_set_wallpaper, 1, 1, 0,
+     }
+   else
+     {
+-      char fname_a[MAX_PATH];
++      char fname_a[W32_MAX_PATH];
+ 
+       if (filename_to_ansi (fname, fname_a) != 0)
+ 	err = ERROR_FILE_NOT_FOUND;
+diff --git a/src/w32image.c b/src/w32image.c
+index f0838fd..0ecdd35 100644
+--- a/src/w32image.c
++++ b/src/w32image.c
+@@ -423,7 +423,7 @@ w32_load_image (struct frame *f, struct image *img,
+   if (STRINGP (spec_file))
+     {
+       const char *fn = map_w32_filename (SSDATA (spec_file), NULL);
+-      wchar_t filename_w[MAX_PATH];
++      wchar_t filename_w[W32_MAX_PATH];
+       filename_to_utf16 (fn, filename_w);
+       status = GdipCreateBitmapFromFile (filename_w, &pBitmap);
+     }
+@@ -623,7 +623,7 @@ w32_gdip_export_frame (HWND hwnd, Lisp_Object file, CLSID *clsid)
+ 						     &bitmap);
+       if (status == Ok)
+ 	{
+-	  wchar_t file_w[MAX_PATH];
++	  wchar_t file_w[W32_MAX_PATH];
+ 	  file = ENCODE_FILE (Fexpand_file_name (Fcopy_sequence (file),
+ 						 Qnil));
+ 	  unixtodos_filename (SSDATA (file));
+@@ -667,7 +667,7 @@ Return non-nil if thumbnail creation succeeds, nil otherwise.  */)
+     }
+ 
+   /* Create an image by reading from INPUT_FILE.  */
+-  wchar_t input_file_w[MAX_PATH];
++  wchar_t input_file_w[W32_MAX_PATH];
+   input_file
+     = ENCODE_FILE (Fexpand_file_name (Fcopy_sequence (input_file), Qnil));
+   unixtodos_filename (SSDATA (input_file));
+@@ -689,7 +689,7 @@ Return non-nil if thumbnail creation succeeds, nil otherwise.  */)
+ 	  && w32_gdip_get_encoder_clsid (SSDATA (type), &thumb_clsid) >= 0)
+ 	{
+ 	  /* Save the thumbnail image to a file of specified TYPE.  */
+-	  wchar_t thumb_file_w[MAX_PATH];
++	  wchar_t thumb_file_w[W32_MAX_PATH];
+ 	  thumb_file
+ 	    = ENCODE_FILE (Fexpand_file_name (Fcopy_sequence (thumb_file),
+ 					      Qnil));
+diff --git a/src/w32notify.c b/src/w32notify.c
+index 4c215e4..f8736ae 100644
+--- a/src/w32notify.c
++++ b/src/w32notify.c
+@@ -380,7 +380,7 @@ add_watch (const char *parent_dir, const char *file, BOOL subdirs, DWORD flags)
+ 
+   if (w32_unicode_filenames)
+     {
+-      wchar_t dir_w[MAX_PATH], file_w[MAX_PATH];
++      wchar_t dir_w[W32_MAX_PATH], file_w[W32_MAX_PATH];
+ 
+       filename_to_utf16 (parent_dir, dir_w);
+       if (*file)
+@@ -399,7 +399,7 @@ add_watch (const char *parent_dir, const char *file, BOOL subdirs, DWORD flags)
+     }
+   else
+     {
+-      char dir_a[MAX_PATH], file_a[MAX_PATH];
++      char dir_a[W32_MAX_PATH], file_a[W32_MAX_PATH];
+ 
+       filename_to_ansi (parent_dir, dir_a);
+       if (*file)
+diff --git a/src/w32proc.c b/src/w32proc.c
+index bd7bf72..6a22997 100644
+--- a/src/w32proc.c
++++ b/src/w32proc.c
+@@ -2112,7 +2112,8 @@ create_child (char *exe, char *cmdline, char *env, int is_gui_app,
+   SECURITY_DESCRIPTOR sec_desc;
+ #endif
+   DWORD flags;
+-  char dir[ MAX_PATH ];
++  char dir[ W32_MAX_PATH ], dir_utf8[ MAX_UTF8_PATH ];
++  wchar_t dir_w[ W32_MAX_PATH ];
+   char *p;
+   const char *ext;
+ 
+@@ -2144,7 +2145,12 @@ create_child (char *exe, char *cmdline, char *env, int is_gui_app,
+   sec_attrs.lpSecurityDescriptor = NULL /* &sec_desc */;
+   sec_attrs.bInheritHandle = FALSE;
+ 
+-  filename_to_ansi (process_dir, dir);
++  /* CreateProcess supports no long name for the directory.  */
++  if (filename_to_utf16 (process_dir, dir_w) != 0
++      || w32_shorten_filename (dir_w) != 0
++      || filename_from_utf16 (dir_w, dir_utf8) != 0
++      || filename_to_ansi (dir_utf8, dir) != 0)
++    return FALSE;
+   /* Can't use unixtodos_filename here, since that needs its file name
+      argument encoded in UTF-8.  OTOH, process_dir, which _is_ in
+      UTF-8, points, to the directory computed by our caller, and we
+@@ -2727,7 +2733,7 @@ sys_spawnve (int mode, char *cmdname, char **argv, char **envp)
+   const char *sepchars = " \t*?";
+   /* This is for native w32 apps; modified below for Cygwin/MSUS apps.  */
+   char escape_char = '\\';
+-  char cmdname_a[MAX_PATH];
++  char cmdname_a[W32_MAX_PATH];
+ 
+   /* We don't care about the other modes */
+   if (mode != _P_NOWAIT)
+@@ -2802,7 +2808,7 @@ sys_spawnve (int mode, char *cmdname, char **argv, char **envp)
+     {
+       char *p;
+ 
+-      cmdname = alloca (MAX_PATH);
++      cmdname = alloca (W32_MAX_PATH);
+       if (egetenv ("CMDPROXY"))
+ 	{
+ 	  /* Implementation note: since process-environment, where
+@@ -3049,10 +3055,13 @@ sys_spawnve (int mode, char *cmdname, char **argv, char **envp)
+     }
+ 
+   /* Now create the process.  */
++  errno = 0;
+   if (!create_child (cmdname, cmdline, env, is_gui_app, &pid, cp))
+     {
++      int err = errno;
++
+       delete_child (cp);
+-      errno = ENOEXEC;
++      errno = err == ENAMETOOLONG ? err : ENOEXEC;
+       return -1;
+     }
+ 
+@@ -3989,7 +3998,7 @@ If FILENAME does not exist, return nil.
+ All path elements in FILENAME are converted to their short names.  */)
+   (Lisp_Object filename)
+ {
+-  char shortname[MAX_PATH];
++  char shortname[W32_MAX_PATH];
+ 
+   CHECK_STRING (filename);
+ 
+@@ -3998,7 +4007,7 @@ All path elements in FILENAME are converted to their short names.  */)
+ 
+   /* luckily, this returns the short version of each element in the path.  */
+   if (w32_get_short_filename (SSDATA (ENCODE_FILE (filename)),
+-			      shortname, MAX_PATH) == 0)
++			      shortname, W32_MAX_PATH) == 0)
+     return Qnil;
+ 
+   dostounix_filename (shortname);
+@@ -4123,7 +4132,7 @@ such programs cannot be invoked by Emacs anyway.  */)
+ {
+   int is_dos_app, is_cygwin_app, is_msys_app, dummy;
+   Lisp_Object encoded_progname;
+-  char *progname, progname_a[MAX_PATH];
++  char *progname, progname_a[W32_MAX_PATH];
+ 
+   program = Fexpand_file_name (program, Qnil);
+   encoded_progname = Fcopy_sequence (ENCODE_FILE (program));
+diff --git a/src/w32select.c b/src/w32select.c
+index b1f0085..c244500 100644
+--- a/src/w32select.c
++++ b/src/w32select.c
+@@ -851,7 +851,7 @@ convert_dibv5_to_png (char *data, int size, char *temp_file)
+   /* The bitmap comes upside down.  */
+   GdipImageRotateFlip (bitmap, RotateNoneFlipY);
+ 
+-  WCHAR wide_filename[MAX_PATH];
++  WCHAR wide_filename[W32_MAX_PATH];
+   filename_to_utf16 (temp_file, wide_filename);
+ 
+   status = GdipSaveImageToFile (bitmap, wide_filename, &clsid_png, NULL);
+diff --git a/test/misc/test-windows.el b/test/misc/test-windows.el
+index b91d40c..d501e24 100644
+--- a/test/misc/test-windows.el
++++ b/test/misc/test-windows.el
+@@ -104,6 +104,94 @@ This needs Windows 10 1903 and the UCRT library, as in our build."
+     (should (equal (decode-coding-string "\223caf\351\224" 'undecided)
+                    "“café”"))))
+ 
++;; Windows supports names with more than 260 characters only in a special
++;; form, which Emacs has to use for each system call.
++(defmacro test-windows-with-long-directory (dir &rest body)
++  "Evaluate BODY with DIR bound to a directory whose name is very long."
++  (declare (indent 1) (debug (symbolp body)))
++  (let ((root (make-symbol "root")))
++    `(ert-with-temp-directory ,root
++       (let ((,dir ,root))
++         (while (< (length ,dir) 1000)
++           (setq ,dir (file-name-concat ,dir (make-string 50 ?é))))
++         (make-directory ,dir t)
++         ,@body))))
++
++(ert-deftest test-windows-long-names ()
++  "All operations on files work in a directory with a very long name."
++  (skip-unless (eq system-type 'windows-nt))
++  (test-windows-with-long-directory dir
++    (let ((one (expand-file-name "one.txt" dir))
++          (two (expand-file-name "two.txt" dir)))
++      (should (file-accessible-directory-p dir))
++      (should-not (file-exists-p one))
++      (with-temp-file one (insert "text"))
++      (should (equal (with-temp-buffer (insert-file-contents one)
++                                       (buffer-string))
++                     "text"))
++      (should (file-exists-p
++               (concat dir "/../" (file-name-nondirectory dir) "/one.txt")))
++      (copy-file one two)
++      (rename-file two (concat two "2"))
++      (should (equal (directory-files dir nil "txt") '("one.txt" "two.txt2")))
++      (should (equal (file-name-all-completions "o" dir) '("one.txt")))
++      (should (equal (file-attribute-size (file-attributes one)) 4))
++      (set-file-times one 1000000000)
++      (should (time-equal-p (file-attribute-modification-time
++                             (file-attributes one))
++                            1000000000))
++      (set-file-modes one #o444)
++      (should-not (file-writable-p one))
++      (set-file-modes one #o666)
++      (should (equal (file-truename one) (expand-file-name one)))
++      (delete-file one)
++      (should-not (file-exists-p one)))))
++
++(ert-deftest test-windows-long-names-hard-link ()
++  "A file in a directory with a very long name can get a second name."
++  (skip-unless (eq system-type 'windows-nt))
++  ;; Wine supports no hard links in this way, not even with short names.
++  (skip-unless (ert-with-temp-file file
++                 (ert-with-temp-directory dir
++                   (ignore-errors
++                     (add-name-to-file file (expand-file-name "link" dir))
++                     t))))
++  (test-windows-with-long-directory dir
++    (let ((one (expand-file-name "one.txt" dir))
++          (two (expand-file-name "two.txt" dir)))
++      (with-temp-file one (insert "text"))
++      (add-name-to-file one two)
++      (should (= (file-attribute-link-number (file-attributes two)) 2)))))
++
++(ert-deftest test-windows-long-names-limit ()
++  "A name that is too long even for Emacs leads to an error."
++  (skip-unless (eq system-type 'windows-nt))
++  (ert-with-temp-directory dir
++    (while (< (length dir) 5000)
++      (setq dir (file-name-concat dir (make-string 50 ?a))))
++    (should-not (file-exists-p dir))
++    (should-error (write-region "" nil (expand-file-name "one.txt" dir))
++                  :type 'file-error)))
++
++(ert-deftest test-windows-long-names-without-support ()
++  "What Windows cannot do in a long directory works through its alias or fails.
++It must not use another directory or file instead."
++  (skip-unless (eq system-type 'windows-nt))
++  (test-windows-with-long-directory dir
++    (let ((file (expand-file-name "one.txt" dir)))
++      (with-temp-file file (insert "text"))
++      (condition-case err
++          (let ((default-directory (file-name-as-directory dir)))
++            (should (equal (test-windows-call test-windows-shell
++                                              "/c" "type one.txt")
++                           "text")))
++        (file-error (should (string-search "too long" (caddr err)))))
++      (condition-case err
++          (progn (system-move-file-to-trash file)
++                 (should-not (file-exists-p file)))
++        (file-error (should (string-search "too long" (caddr err)))
++                    (should (file-exists-p file)))))))
++
+ (provide 'test-windows)
+ 
+ ;;; test-windows.el ends here
