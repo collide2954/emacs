@@ -1,0 +1,784 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Brett Gilio <194427610+collide2954@users.noreply.github.com>
+Date: Fri, 1 Jan 2027 04:03:24 +0000
+Subject: [PATCH] Give programs in Term a terminal on MS-Windows
+
+Programs in a Term buffer got pipes there, and the program that Term
+starts first, /bin/sh, doesn't exist.  Windows 10, version 1809, added
+pseudo consoles, which turn what a program does with its console into
+the control sequences of a terminal.
+
+* src/w32proc.c (struct w32_pty, struct w32_startup_info): New types.
+(w32_pseudo_console_p, release_pty, close_pty_thread)
+(create_child_in_pseudo_console, w32_set_pty_size): New functions.
+(create_child): Start the program in a pseudo console if asked.
+(delete_child): Release the pseudo console.
+(syms_of_ntproc) <w32-start-process-pseudo-console>: New variable.
+* src/w32.h (child_process): New member 'pty'.
+* src/process.c (create_process): Report a pty if there is a pseudo
+console.
+(process_send_signal): Send the keys for SIGINT and SIGQUIT to it.
+* src/callproc.c (emacs_spawn): Pass on if the program gets a pty.
+* src/sysdep.c (set_window_size): Set the size of the pseudo console.
+* lisp/term.el (term--default-program, term--coding-system): New
+functions.
+(term, ansi-term, term--decode, term--repeated-character): Use them.
+(term-exec-1): On MS-Windows, start the program in a pseudo console.
+* doc/emacs/misc.texi (Terminal emulator):
+* doc/emacs/msdos.texi (Windows Processes):
+* doc/lispref/processes.texi (Asynchronous Processes): Describe it.
+* etc/PROBLEMS: Update the entry on Term.
+* test/misc/test-windows.el (test-windows-start-console)
+(test-windows-wait): New functions.
+(test-windows-console-output, test-windows-console-only-if-asked)
+(test-windows-console-keys, test-windows-console-interrupt)
+(test-windows-console-size, test-windows-console-delete)
+(test-windows-term): New tests.
+
+diff --git a/doc/emacs/misc.texi b/doc/emacs/misc.texi
+index 9ba11b1..a7518b0 100644
+--- a/doc/emacs/misc.texi
++++ b/doc/emacs/misc.texi
+@@ -1449,6 +1449,9 @@ echoing of your input is the responsibility of the subshell; any
+ terminal output from the subshell goes into the buffer, advancing
+ point.
+ 
++  On MS-Windows, the terminal emulator needs Windows 10, version 1809,
++or later.  @kbd{M-x term} suggests PowerShell there.
++
+   Some programs (such as Emacs itself) need to control the appearance
+ of the terminal screen in detail.  They do this by emitting special
+ control codes.  Term mode recognizes and handles ANSI-standard
+diff --git a/doc/emacs/msdos.texi b/doc/emacs/msdos.texi
+index 270449e..d629644 100644
+--- a/doc/emacs/msdos.texi
++++ b/doc/emacs/msdos.texi
+@@ -862,6 +862,18 @@ character.  If the value is a character, Emacs uses that character to escape
+ any quote characters that appear; otherwise it chooses a suitable escape
+ character based on the type of the program.
+ 
++@cindex pseudo console, MS-Windows
++@cindex ConPTY
++@vindex w32-start-process-pseudo-console
++  Emacs uses pipes for the input and output of subprocesses, and many
++programs for a terminal do not work with those.  Therefore, @kbd{M-x
++term} (@pxref{Terminal emulator}) starts its program in a @dfn{pseudo
++console}, which Windows provides since Windows 10, version 1809.  Lisp
++programs can do the same: bind the variable
++@code{w32-start-process-pseudo-console} to the size of the console, as in
++@code{(80 . 24)}, and start a process with a pty.  The output then
++contains the control sequences of a terminal, in UTF-8.
++
+ @vindex w32-pipe-buffer-size
+   The variable @code{w32-pipe-buffer-size} controls the size of the
+ buffer Emacs requests from the system when it creates pipes for
+diff --git a/doc/lispref/processes.texi b/doc/lispref/processes.texi
+index c3ab040..f44d758 100644
+--- a/doc/lispref/processes.texi
++++ b/doc/lispref/processes.texi
+@@ -808,8 +808,10 @@ pipe, or @code{nil} to use the default derived from the value of the
+ for standard input and @var{output} for standard output (and standard
+ error if @code{:stderr} is @code{nil}).
+ 
+-On systems where ptys are not available (MS-Windows), this parameter
+-is ignored, and pipes are used unconditionally.
++On systems where ptys are not available, this parameter is ignored, and
++pipes are used unconditionally.  MS-Windows is such a system, unless
++@code{w32-start-process-pseudo-console} is non-@code{nil} (@pxref{Windows
++Processes,,, emacs, The GNU Emacs Manual}).
+ 
+ @item :noquery @var{query-flag}
+ Initialize the process query flag to @var{query-flag}.
+@@ -1061,8 +1063,8 @@ around the call to these functions.
+ Note that the value of this variable is ignored when
+ @code{make-process} is called with a non-@code{nil} value of the
+ @code{:stderr} parameter; in that case, Emacs will communicate with
+-the process using pipes.  It is also ignored if ptys are unavailable
+-(MS-Windows).
++the process using pipes.  It is also ignored if ptys are unavailable, as
++by default on MS-Windows.
+ 
+ @smallexample
+ @group
+diff --git a/etc/PROBLEMS b/etc/PROBLEMS
+index 96b9e3d..920b43a 100644
+--- a/etc/PROBLEMS
++++ b/etc/PROBLEMS
+@@ -3278,11 +3278,10 @@ reported as a bug against both Emacs and rails-mode, so look for an updated
+ rails-mode that avoids this crash, or avoid using UNC paths if using
+ rails-mode.
+ 
+-** M-x term does not work on MS-Windows.
++** M-x term does not work on old versions of MS-Windows.
+ 
+-TTY emulation on Windows is undocumented, and programs such as stty
+-which are used on POSIX platforms to control tty emulation do not
+-exist for native windows terminals.
++It needs the pseudo consoles of Windows 10, version 1809, and later.
++On older versions, programs in a Term buffer have no terminal.
+ 
+ ** Using create-fontset-from-ascii-font or the --font startup parameter
+ with a Chinese, Japanese or Korean font leads to display problems.
+diff --git a/lisp/term.el b/lisp/term.el
+index aeea01d..a9416e2 100644
+--- a/lisp/term.el
++++ b/lisp/term.el
+@@ -1714,6 +1714,17 @@ the process.  Any more args are arguments to PROGRAM."
+     buffer))
+ 
+ ;;;###autoload
++(defvar w32-start-process-pseudo-console) ; w32proc.c
++
++;; On MS-Windows, `shell-file-name' names a program for `shell-command'.
++(defun term--default-program ()
++  "Return the name of the program that Term runs unless the user names one."
++  (or explicit-shell-file-name
++      (getenv "ESHELL")
++      (and (eq system-type 'windows-nt)
++           (seq-find #'executable-find '("pwsh" "powershell" "cmd")))
++      shell-file-name))
++
+ (defun term (program)
+   "Start a terminal-emulator in a new buffer.
+ The buffer is in Term mode; see `term-mode' for the
+@@ -1721,9 +1732,7 @@ commands to use in that buffer.
+ 
+ \\<term-raw-map>Type \\[switch-to-buffer] to switch to another buffer."
+   (interactive (list (read-shell-command "Run program: "
+-					 (or explicit-shell-file-name
+-					     (getenv "ESHELL")
+-					     shell-file-name))))
++                                         (term--default-program))))
+   (let ((prog (split-string-shell-command program)))
+     (set-buffer (apply #'make-term "terminal" (car prog) nil (cdr prog))))
+   (term-char-mode)
+@@ -1882,15 +1891,23 @@ from the same directory to a temporary location, and return the latter."
+   ;; The 'if ...; then shift; fi' hack is because Bourne shell
+   ;; loses one arg when called with -c, and newer shells (bash,  ksh) don't.
+   ;; Thus we add an extra dummy argument "..", and then remove it.
+-  (let ((process-environment
++  ;;
++  ;; On MS-Windows, a program draws on a console, and the console of Windows
++  ;; sends the result to Emacs.  So Emacs sets the size of that console, and
++  ;; the program must know the features of the console and not those of Term.
++  (let* ((windows (eq system-type 'windows-nt))
++         (w32-start-process-pseudo-console (cons term-width term-height))
++         (process-environment
+ 	 (nconc
+-	  (list
+-	   (format "TERM=%s" term-term-name)
+-	   (format "TERMINFO=%s"
+-                   (term-generate-db-directory))
+-	   (format term-termcap-format "TERMCAP="
+-		   term-term-name term-height term-width)
+-
++          (if windows
++              (list "TERM=xterm-256color")
++	    (list
++	     (format "TERM=%s" term-term-name)
++	     (format "TERMINFO=%s"
++                     (term-generate-db-directory))
++	     (format term-termcap-format "TERMCAP="
++		     term-term-name term-height term-width)))
++          (list
+ 	   (format "INSIDE_EMACS=%s,term:%s"
+                    emacs-version term-protocol-version)
+            ;; Some programs, such as Vim, only look here to know if the
+@@ -1907,22 +1924,26 @@ from the same directory to a temporary location, and return the latter."
+ 	;; The process's output contains not just chars but also binary
+ 	;; escape codes, so we need to see the raw output.  We will have to
+ 	;; do the decoding by hand on the parts that are made of chars.
+-	(coding-system-for-read 'binary))
+-    (when (term--bash-needs-EMACSp)
++	(coding-system-for-read 'binary)
++        (coding-system-for-write
++         (if windows (term--coding-system) coding-system-for-write)))
++    (when (and (not windows) (term--bash-needs-EMACSp))
+       (push (format "EMACS=%s (term:%s)" emacs-version term-protocol-version)
+             process-environment))
+-    (apply #'start-process name buffer
+-           ;; On Android, /bin doesn't exist, and the default shell is
+-           ;; found as /system/bin/sh.
+-	   (if (eq system-type 'android)
+-               "/system/bin/sh"
+-             "/bin/sh")
+-           "-c"
+-	   (format "stty -nl echo rows %d columns %d sane 2>%s;\
++    (if windows
++        (apply #'start-process name buffer command switches)
++      (apply #'start-process name buffer
++             ;; On Android, /bin doesn't exist, and the default shell is
++             ;; found as /system/bin/sh.
++	     (if (eq system-type 'android)
++                 "/system/bin/sh"
++               "/bin/sh")
++             "-c"
++	     (format "stty -nl echo rows %d columns %d sane 2>%s;\
+ if [ $1 = .. ]; then shift; fi; exec \"$@\""
+-		   term-height term-width null-device)
+-	   ".."
+-	   command switches)))
++		     term-height term-width null-device)
++	     ".."
++	     command switches))))
+ 
+ 
+ ;;; Input history processing in a buffer
+@@ -3083,10 +3104,16 @@ If they are erased text with a background color, the newline has it."
+     (term-move-to-column
+      (max 0 (+ (min (term-current-column) last) delta)))))
+ 
++(defun term--coding-system ()
++  "Return the encoding of the text that Term and its program exchange.
++Without a locale that names one, this is UTF-8.  The console of
++MS-Windows always uses UTF-8."
++  (or (and (not (eq system-type 'windows-nt)) locale-coding-system)
++      'utf-8-unix))
++
+ (defun term--decode (string)
+-  "Decode STRING, a part of the output of a program.
+-Without a locale that names an encoding, use UTF-8."
+-  (decode-coding-string string (or locale-coding-system 'utf-8-unix) t))
++  "Decode STRING, a part of the output of a program."
++  (decode-coding-string string (term--coding-system) t))
+ 
+ ;; A terminal counts the columns of each character on its own.  So these
+ ;; functions add up the widths of the characters, and don't use
+@@ -3295,7 +3322,7 @@ Both halves become spaces, so that text can go in at the cursor."
+        (make-string (min (max 1 (string-to-number params))
+                          (* term-width term-height))
+                     term--last-character)
+-       (or locale-coding-system 'utf-8-unix) t)
++       (term--coding-system) t)
+     ""))
+ 
+ (defun term--save-cursor ()
+@@ -5223,9 +5250,7 @@ the process.  Any more args are arguments to PROGRAM."
+ This is almost the same as `term' apart from always creating a new buffer,
+ and \\`C-x' being marked as a `term-escape-char'."
+   (interactive (list (read-from-minibuffer "Run program: "
+-					   (or explicit-shell-file-name
+-					       (getenv "ESHELL")
+-					       shell-file-name))))
++                                           (term--default-program))))
+ 
+   ;; Pick the name of the new buffer.
+   (setq term-ansi-buffer-name
+diff --git a/src/callproc.c b/src/callproc.c
+index 7eb245f..35f14f0 100644
+--- a/src/callproc.c
++++ b/src/callproc.c
+@@ -1653,7 +1653,9 @@ emacs_spawn (pid_t *newpid, int std_in, int std_out, int std_err,
+       if (std_err < 0)
+ 	std_err = std_out;
+ #ifdef WINDOWSNT
++      w32_child_in_pseudo_console = pty_in && pty_out;
+       pid = child_setup (std_in, std_out, std_err, argv, envp, cwd);
++      w32_child_in_pseudo_console = false;
+ #else  /* not WINDOWSNT */
+       child_setup (std_in, std_out, std_err, argv, envp, cwd);
+ #endif /* not WINDOWSNT */
+diff --git a/src/process.c b/src/process.c
+index d59a56c..158828b 100644
+--- a/src/process.c
++++ b/src/process.c
+@@ -2314,6 +2314,16 @@ create_process (Lisp_Object process, char **new_argv, Lisp_Object current_dir)
+       lisp_pty_name = build_string (pty_name);
+     }
+ 
++#ifdef WINDOWSNT
++  /* The two pipes from below are also those of a pseudo console.  */
++  if (p->pty_in && p->pty_out && NILP (p->stderrproc)
++      && w32_pseudo_console_p ())
++    {
++      pty_in = pty_out = true;
++      lisp_pty_name = build_string ("conpty");
++    }
++#endif
++
+   /* Set up stdin for the child process.  */
+   if (ptychannel >= 0 && p->pty_in)
+     {
+@@ -7369,6 +7379,15 @@ process_send_signal (Lisp_Object process, int signo, Lisp_Object current_group,
+ 	 handle the signal.  */
+ #endif /* defined (SIGNALS_VIA_CHARACTERS) */
+ 
++#ifdef WINDOWSNT
++      /* In a pseudo console, these signals are keys.  */
++      if (signo == SIGINT || signo == SIGQUIT)
++	{
++	  send_process (proc, signo == SIGINT ? "\003" : "\034", 1, Qnil);
++	  return;
++	}
++#endif
++
+ #ifdef TIOCGPGRP
+       /* Get the current pgrp using the tty itself, if we have that.
+ 	 Otherwise, use the pty to get the pgrp.
+diff --git a/src/sysdep.c b/src/sysdep.c
+index 10269e4..2938075 100644
+--- a/src/sysdep.c
++++ b/src/sysdep.c
+@@ -1452,7 +1452,9 @@ get_tty_size (int fd, int *widthp, int *heightp)
+ int
+ set_window_size (int fd, int height, int width)
+ {
+-#ifdef TIOCSWINSZ
++#ifdef WINDOWSNT
++  return w32_set_pty_size (fd, height, width);
++#elif defined TIOCSWINSZ
+ 
+   /* BSD-style.  */
+   struct winsize size;
+diff --git a/src/w32.h b/src/w32.h
+index 311d092..cd30e6c 100644
+--- a/src/w32.h
++++ b/src/w32.h
+@@ -110,6 +110,8 @@ typedef struct _child_process
+   OVERLAPPED          ovl_read;
+   /* Used for async write operations on serial comm ports.  */
+   OVERLAPPED          ovl_write;
++  /* The pseudo console of a subprocess, or NULL.  */
++  struct w32_pty      *pty;
+ } child_process;
+ 
+ #define MAXDESC FD_SETSIZE
+@@ -229,6 +231,11 @@ extern void set_process_dir (const char *);
+ extern int sys_spawnve (int, char *, char **, char **);
+ extern void register_child (pid_t, int);
+ 
++/* Support for a terminal of a subprocess.  */
++extern bool w32_child_in_pseudo_console;
++extern bool w32_pseudo_console_p (void);
++extern int w32_set_pty_size (int, int, int);
++
+ extern void sys_sleep (int);
+ extern int sys_link (const char *, const char *);
+ extern int openat (int, const char *, int, int);
+diff --git a/src/w32proc.c b/src/w32proc.c
+index 6a22997..bc488e6 100644
+--- a/src/w32proc.c
++++ b/src/w32proc.c
+@@ -1914,6 +1914,8 @@ new_child (void)
+   return NULL;
+ }
+ 
++static void release_pty (struct w32_pty *);
++
+ void
+ delete_child (child_process *cp)
+ {
+@@ -1963,6 +1965,11 @@ delete_child (child_process *cp)
+       CloseHandle (cp->char_consumed);
+       cp->char_consumed = NULL;
+     }
++  if (cp->pty)
++    {
++      release_pty (cp->pty);
++      cp->pty = NULL;
++    }
+ 
+   /* update child_proc_count (highest numbered slot in use plus one) */
+   if (cp == child_procs + child_proc_count - 1)
+@@ -2102,6 +2109,219 @@ reader_thread (void *arg)
+    Note that this directory's name is UTF-8 encoded.  */
+ static char * process_dir;
+ 
++/* Windows 10, version 1809, and later have pseudo consoles.  Such a
++   console has no window.  It reads what the user types from one pipe,
++   and writes its contents to another one, with the control sequences of
++   a terminal.  */
++
++struct w32_pty
++{
++  /* The child_process and the thread below use this object.  */
++  LONG references;
++  /* Protects CONSOLE.  */
++  CRITICAL_SECTION lock;
++  /* The pseudo console, or NULL after the subprocess exited.  */
++  HANDLE console;
++  HANDLE process;
++};
++
++/* The size of a pseudo console starts with the width.  */
++typedef HRESULT (WINAPI *CreatePseudoConsole_Proc) (COORD, HANDLE, HANDLE,
++						    DWORD, HANDLE *);
++typedef HRESULT (WINAPI *ResizePseudoConsole_Proc) (HANDLE, COORD);
++typedef void (WINAPI *ClosePseudoConsole_Proc) (HANDLE);
++typedef BOOL (WINAPI *InitializeProcThreadAttributeList_Proc) (void *, DWORD,
++							       DWORD,
++							       SIZE_T *);
++typedef BOOL (WINAPI *UpdateProcThreadAttribute_Proc) (void *, DWORD,
++						       DWORD_PTR, void *,
++						       SIZE_T, void *,
++						       SIZE_T *);
++static CreatePseudoConsole_Proc create_pseudo_console_fn;
++static ResizePseudoConsole_Proc resize_pseudo_console_fn;
++static ClosePseudoConsole_Proc close_pseudo_console_fn;
++static InitializeProcThreadAttributeList_Proc initialize_attribute_list_fn;
++static UpdateProcThreadAttribute_Proc update_attribute_fn;
++
++#ifndef EXTENDED_STARTUPINFO_PRESENT
++# define EXTENDED_STARTUPINFO_PRESENT 0x00080000
++#endif
++#ifndef PROC_THREAD_ATTRIBUTE_PSEUDOCONSOLE
++# define PROC_THREAD_ATTRIBUTE_PSEUDOCONSOLE 0x00020016
++#endif
++
++/* STARTUPINFOEX, which the headers lack for old versions of Windows.  */
++struct w32_startup_info
++{
++  STARTUPINFO info;
++  void *attributes;
++};
++
++/* True while create_child must start its program in a pseudo console.  */
++bool w32_child_in_pseudo_console;
++
++/* Return true if the next subprocess with a terminal gets a pseudo
++   console.  */
++bool
++w32_pseudo_console_p (void)
++{
++  static bool loaded;
++
++  if (!(CONSP (Vw32_start_process_pseudo_console)
++	&& RANGED_FIXNUMP (1, XCAR (Vw32_start_process_pseudo_console),
++			   SHRT_MAX)
++	&& RANGED_FIXNUMP (1, XCDR (Vw32_start_process_pseudo_console),
++			   SHRT_MAX)))
++    return false;
++  if (!loaded)
++    {
++      HMODULE kernel32 = GetModuleHandle ("kernel32.dll");
++
++      create_pseudo_console_fn = (CreatePseudoConsole_Proc)
++	get_proc_addr (kernel32, "CreatePseudoConsole");
++      resize_pseudo_console_fn = (ResizePseudoConsole_Proc)
++	get_proc_addr (kernel32, "ResizePseudoConsole");
++      close_pseudo_console_fn = (ClosePseudoConsole_Proc)
++	get_proc_addr (kernel32, "ClosePseudoConsole");
++      initialize_attribute_list_fn = (InitializeProcThreadAttributeList_Proc)
++	get_proc_addr (kernel32, "InitializeProcThreadAttributeList");
++      update_attribute_fn = (UpdateProcThreadAttribute_Proc)
++	get_proc_addr (kernel32, "UpdateProcThreadAttribute");
++      loaded = true;
++    }
++  return (create_pseudo_console_fn && resize_pseudo_console_fn
++	  && close_pseudo_console_fn && initialize_attribute_list_fn
++	  && update_attribute_fn);
++}
++
++static void
++release_pty (struct w32_pty *pty)
++{
++  if (InterlockedDecrement (&pty->references) == 0)
++    {
++      DeleteCriticalSection (&pty->lock);
++      CloseHandle (pty->process);
++      HeapFree (GetProcessHeap (), 0, pty);
++    }
++}
++
++/* Close the pseudo console of the w32_pty ARG when its program exits.
++   Until then the pipe for the output stays open, and Emacs would wait
++   for more.  This needs a thread of its own, because most versions of
++   Windows close the console only after Emacs has read all output.  */
++static DWORD WINAPI
++close_pty_thread (void *arg)
++{
++  struct w32_pty *pty = arg;
++  HANDLE console;
++
++  WaitForSingleObject (pty->process, INFINITE);
++  EnterCriticalSection (&pty->lock);
++  console = pty->console;
++  pty->console = NULL;
++  LeaveCriticalSection (&pty->lock);
++  close_pseudo_console_fn (console);
++  release_pty (pty);
++  return 0;
++}
++
++/* Like create_child, for a program in a pseudo console that reads from
++   the standard input of Emacs and writes to its standard output.  DIR is
++   the directory, and FLAGS are those for CreateProcess.  */
++static BOOL
++create_child_in_pseudo_console (char *exe, char *cmdline, char *env,
++				char *dir, DWORD flags, child_process *cp)
++{
++  struct w32_startup_info start = { 0 };
++  COORD size;
++  HANDLE console, process, thread = NULL;
++  SIZE_T attributes_size = 0;
++  struct w32_pty *pty;
++  BOOL created;
++
++  size.X = XFIXNUM (XCAR (Vw32_start_process_pseudo_console));
++  size.Y = XFIXNUM (XCDR (Vw32_start_process_pseudo_console));
++  if (FAILED (create_pseudo_console_fn (size, GetStdHandle (STD_INPUT_HANDLE),
++					GetStdHandle (STD_OUTPUT_HANDLE), 0,
++					&console)))
++    return FALSE;
++
++  initialize_attribute_list_fn (NULL, 1, 0, &attributes_size);
++  start.attributes = alloca (attributes_size);
++  /* With this flag and no handles, the program uses the console, and not
++     the standard handles of Emacs.  */
++  start.info.cb = sizeof start;
++  start.info.dwFlags = STARTF_USESTDHANDLES;
++  created
++    = (initialize_attribute_list_fn (start.attributes, 1, 0, &attributes_size)
++       && update_attribute_fn (start.attributes, 0,
++			       PROC_THREAD_ATTRIBUTE_PSEUDOCONSOLE, console,
++			       sizeof console, NULL, NULL)
++       && CreateProcessA (exe, cmdline, NULL, NULL, FALSE,
++			  flags | EXTENDED_STARTUPINFO_PRESENT, env, dir,
++			  &start.info, &cp->procinfo));
++  if (!created)
++    {
++      close_pseudo_console_fn (console);
++      return FALSE;
++    }
++
++  pty = HeapAlloc (GetProcessHeap (), HEAP_ZERO_MEMORY, sizeof *pty);
++  if (pty
++      && DuplicateHandle (GetCurrentProcess (), cp->procinfo.hProcess,
++			  GetCurrentProcess (), &process, 0, FALSE,
++			  DUPLICATE_SAME_ACCESS))
++    {
++      pty->references = 2;
++      pty->console = console;
++      pty->process = process;
++      InitializeCriticalSection (&pty->lock);
++      thread = CreateThread (NULL, 64 * 1024, close_pty_thread, pty,
++			     0x00010000, /* the size is the reserved one */
++			     NULL);
++      if (!thread)
++	{
++	  DeleteCriticalSection (&pty->lock);
++	  CloseHandle (process);
++	}
++    }
++  if (!thread)
++    {
++      if (pty)
++	HeapFree (GetProcessHeap (), 0, pty);
++      TerminateProcess (cp->procinfo.hProcess, 1);
++      CloseHandle (cp->procinfo.hThread);
++      CloseHandle (cp->procinfo.hProcess);
++      cp->procinfo.hThread = cp->procinfo.hProcess = NULL;
++      close_pseudo_console_fn (console);
++      return FALSE;
++    }
++  CloseHandle (thread);
++  cp->pty = pty;
++  return TRUE;
++}
++
++/* Set the size of the pseudo console whose output comes from FD.  Return
++   -1 if there is none.  */
++int
++w32_set_pty_size (int fd, int height, int width)
++{
++  child_process *cp = 0 <= fd && fd < MAXDESC ? fd_info[fd].cp : NULL;
++  COORD size;
++  int result = -1;
++
++  if (!cp || !cp->pty || height < 1 || width < 1)
++    return -1;
++  size.X = min (width, SHRT_MAX);
++  size.Y = min (height, SHRT_MAX);
++  EnterCriticalSection (&cp->pty->lock);
++  if (cp->pty->console
++      && SUCCEEDED (resize_pseudo_console_fn (cp->pty->console, size)))
++    result = 0;
++  LeaveCriticalSection (&cp->pty->lock);
++  return result;
++}
++
+ static BOOL
+ create_child (char *exe, char *cmdline, char *env, int is_gui_app,
+ 	      pid_t * pPid, child_process *cp)
+@@ -2168,13 +2388,16 @@ create_child (char *exe, char *cmdline, char *env, int is_gui_app,
+        || xstrcasecmp (ext, ".cmd") == 0))
+       exe = NULL;
+ 
+-  flags = (!NILP (Vw32_start_process_share_console)
++  flags = (w32_child_in_pseudo_console ? 0
++	   : !NILP (Vw32_start_process_share_console)
+ 	   ? CREATE_NEW_PROCESS_GROUP
+ 	   : CREATE_NEW_CONSOLE);
+   if (NILP (Vw32_start_process_inherit_error_mode))
+     flags |= CREATE_DEFAULT_ERROR_MODE;
+-  if (!CreateProcessA (exe, cmdline, &sec_attrs, NULL, TRUE,
+-		       flags, env, dir, &start, &cp->procinfo))
++  if (!(w32_child_in_pseudo_console
++	? create_child_in_pseudo_console (exe, cmdline, env, dir, flags, cp)
++	: CreateProcessA (exe, cmdline, &sec_attrs, NULL, TRUE,
++			  flags, env, dir, &start, &cp->procinfo)))
+     goto EH_Fail;
+ 
+   cp->pid = (int) cp->procinfo.dwProcessId;
+@@ -4844,6 +5067,20 @@ subprocess group, but may allow Emacs to interrupt a subprocess that doesn't
+ otherwise respond to interrupts from Emacs.  */);
+   Vw32_start_process_share_console = Qnil;
+ 
++  DEFVAR_LISP ("w32-start-process-pseudo-console",
++	       Vw32_start_process_pseudo_console,
++	       doc: /* The size of the pseudo console for new child processes, or nil.
++The value (WIDTH . HEIGHT) gives a child process with a pty, such as one
++from `start-process', a console without a window, of that size.  Programs
++then use it like a terminal.  What they show arrives as text in UTF-8 with
++control sequences, so bind this variable only for a process with a filter
++that understands them, such as that of `term-mode'.  The function
++`set-process-window-size' can change the size later.
++
++Windows versions before Windows 10, version 1809, have no such consoles.
++The child process uses pipes there, and `process-tty-name' returns nil.  */);
++  Vw32_start_process_pseudo_console = Qnil;
++
+   DEFVAR_LISP ("w32-start-process-inherit-error-mode",
+ 	       Vw32_start_process_inherit_error_mode,
+ 	       doc: /* When nil, new child processes revert to the default error mode.
+diff --git a/test/misc/test-windows.el b/test/misc/test-windows.el
+index e6a355c..7518f5e 100644
+--- a/test/misc/test-windows.el
++++ b/test/misc/test-windows.el
+@@ -21,6 +21,7 @@
+ (require 'ert)
+ (require 'ert-x)
+ (require 'grep)
++(require 'term)
+ 
+ (ert-deftest test-windows-image-libraries ()
+   "Emacs finds the library for each type of image that it was built for."
+@@ -433,6 +434,128 @@ SCRIPT has the value of `test-windows-monitors-script'."
+       (should (< normal fullscreen))
+       (should (= fullscreen after)))))
+ 
++;; Programs in a pseudo console believe that they run in a terminal.
++(defun test-windows-start-console (size &rest command)
++  "Start COMMAND in a pseudo console of SIZE, and return the process.
++Its property `output' collects the output.  Skip the test if this version
++of Windows has no such consoles."
++  (let* ((w32-start-process-pseudo-console size)
++         (process-connection-type t)
++         (inhibit-eol-conversion t)
++         (coding-system-for-read 'utf-8-unix)
++         (coding-system-for-write 'utf-8-unix)
++         (process (apply #'start-process "console" nil command)))
++    (set-process-query-on-exit-flag process nil)
++    (set-process-sentinel process #'ignore)
++    (set-process-filter
++     process (lambda (process string)
++               (process-put process 'output
++                            (concat (process-get process 'output) string))))
++    (unless (process-tty-name process)
++      (delete-process process)
++      (ert-skip "No pseudo consoles"))
++    process))
++
++(defun test-windows-wait (process &optional regexp)
++  "Wait until PROCESS has written REGEXP, or else until it exits.
++Return its output."
++  (with-timeout (30 (error "Time is up after %S" (process-get process 'output)))
++    (while (if regexp
++               (not (string-match-p regexp (or (process-get process 'output)
++                                               "")))
++             (process-live-p process))
++      (accept-process-output process 0.05)))
++  (process-get process 'output))
++
++(ert-deftest test-windows-console-output ()
++  "A program in a pseudo console writes all of its text, and exits."
++  (skip-unless (eq system-type 'windows-nt))
++  (let* ((process (test-windows-start-console
++                   '(60 . 15) "cmd" "/d" "/c"
++                   "(for /l %i in (1,1,500) do @echo [%i]) & echo caf\u00e9 & exit 3"))
++         (output (test-windows-wait process)))
++    (should (= (process-exit-status process) 3))
++    (should (string-search "caf\u00e9" output))
++    (should-not (cl-loop for i from 1 to 500
++                         unless (string-search (format "[%d]" i) output)
++                         collect i))))
++
++(ert-deftest test-windows-console-only-if-asked ()
++  "Without a size for the console, a program gets pipes."
++  (skip-unless (eq system-type 'windows-nt))
++  (let ((process (start-process "pipe" nil "cmd" "/d" "/c" "exit")))
++    (set-process-query-on-exit-flag process nil)
++    (should-not (process-tty-name process))
++    (should-not (set-process-window-size process 30 100))))
++
++(ert-deftest test-windows-console-keys ()
++  "A program in a pseudo console gets what the user types."
++  (skip-unless (eq system-type 'windows-nt))
++  (let ((process (test-windows-start-console '(60 . 15) "cmd" "/d")))
++    (process-send-string process "echo caf\u00e9%OS%\r")
++    (test-windows-wait process "caf\u00e9Windows_NT")
++    (process-send-string process "exit 7\r")
++    (test-windows-wait process)
++    (should (= (process-exit-status process) 7))))
++
++(ert-deftest test-windows-console-interrupt ()
++  "Emacs can interrupt a program in a pseudo console."
++  (skip-unless (eq system-type 'windows-nt))
++  (let ((process (test-windows-start-console
++                  '(60 . 15) "cmd" "/d" "/c" "ping -n 90 127.0.0.1")))
++    (test-windows-wait process "127\\.0\\.0\\.1\\(?:.\\|\n\\)*127\\.0\\.0\\.1")
++    (interrupt-process process t)
++    (test-windows-wait process)
++    (should-not (process-live-p process))))
++
++(ert-deftest test-windows-console-size ()
++  "A pseudo console has the size that Emacs sets."
++  (skip-unless (eq system-type 'windows-nt))
++  ;; Wine 9 lacks this program.
++  (skip-unless (executable-find "mode.com"))
++  (let ((process (test-windows-start-console '(61 . 17) "cmd" "/d")))
++    (process-send-string process "mode con\r")
++    (should (string-match-p " 17\\(?:.\\|\n\\)* 61\\>"
++                            (test-windows-wait process " 61\\>")))
++    ;; Wine 9 cannot change the size.
++    (skip-unless (set-process-window-size process 33 101))
++    (process-send-string process "mode con\r")
++    (test-windows-wait process " 101\\>")
++    (process-send-string process "exit\r")
++    (test-windows-wait process)
++    ;; The console is gone now, but the process object remains.
++    (should-not (set-process-window-size process 20 80))))
++
++(ert-deftest test-windows-console-delete ()
++  "Emacs can delete a program in a pseudo console while it writes."
++  (skip-unless (eq system-type 'windows-nt))
++  (dotimes (_ 5)
++    (let ((process (test-windows-start-console
++                    '(60 . 15) "cmd" "/d" "/c"
++                    "for /l %i in (1,1,1000000) do @echo [%i]")))
++      (test-windows-wait process "\\[9\\]")
++      (with-timeout (10 (error "Emacs hangs"))
++        (delete-process process))
++      (should-not (process-live-p process)))))
++
++(ert-deftest test-windows-term ()
++  "Term runs a program of Windows."
++  (skip-unless (eq system-type 'windows-nt))
++  (let ((buffer (make-term "test-windows" "cmd" nil "/d")))
++    (unwind-protect
++        (with-current-buffer buffer
++          (let ((process (get-buffer-process buffer)))
++            (set-process-query-on-exit-flag process nil)
++            (skip-unless (process-tty-name process))
++            (process-send-string process "echo \u041f\u0440\u0438\u0432\u0435\u0442& exit\r")
++            (with-timeout (30 (error "Time is up after %S" (buffer-string)))
++              (while (process-live-p process)
++                (accept-process-output process 0.05)))
++            (should (string-match-p "^\u041f\u0440\u0438\u0432\u0435\u0442 *$"
++                                    (buffer-string)))
++            (should-not (string-search "\e" (buffer-string)))))
++      (kill-buffer buffer))))
++
+ (provide 'test-windows)
+ 
+ ;;; test-windows.el ends here

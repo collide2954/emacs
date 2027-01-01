@@ -18,3 +18,5 @@
 0247-Let-a-copy-of-runemacs.exe-start-Emacs-from-its-top-.patch
 0248-Show-sharp-text-on-each-monitor-on-MS-Windows.patch
 0249-Notice-changes-of-the-monitors-on-MS-Windows.patch
+0250-Give-programs-in-Term-a-terminal-on-MS-Windows.patch
+0251-Find-the-assembler-for-native-compilation-beside-Ema.patch

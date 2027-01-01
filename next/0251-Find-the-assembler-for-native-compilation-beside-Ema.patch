@@ -1,0 +1,142 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Brett Gilio <194427610+collide2954@users.noreply.github.com>
+Date: Fri, 1 Jan 2027 04:18:19 +0000
+Subject: [PATCH] Find the assembler for native compilation beside Emacs on
+ MS-Windows
+
+An Emacs that was unpacked from a zip warned at the start that it could
+not run 'as', unless the user had installed MinGW-w64 in PATH.  And in a
+folder with an accent in its name, the linker did not find its files.
+
+* lisp/emacs-lisp/comp.el (comp--default-driver-options): New function.
+(native-comp-driver-options): Use it.
+* src/comp.c (Fcomp__compile_ctxt_to_file0): Set the locale for the
+linker on MS-Windows.
+* doc/lispref/compile.texi (Native Compilation): Describe the folder.
+* test/misc/test-windows.el (test-windows-native-compiler-programs)
+(test-windows-native-compiler): New tests.
+
+diff --git a/doc/lispref/compile.texi b/doc/lispref/compile.texi
+index 136a1ed..5dbc3bd 100644
+--- a/doc/lispref/compile.texi
++++ b/doc/lispref/compile.texi
+@@ -763,6 +763,13 @@ Binutils (the assembler and linker) to be available on your system for
+ you to be able to native-compile Lisp code.
+ 
+ @vindex native-compile@r{, a Lisp feature}
++@vindex native-comp-driver-options
++  On MS-Windows, native compilation also needs the assembler, the linker
++and some libraries of MinGW-w64.  Emacs uses those in the folder
++@file{lib/gcc} beside the folder of its program, if they are there, and
++otherwise looks for the programs in @env{PATH}.  The user option
++@code{native-comp-driver-options} can name another folder.
++
+   To determine whether the current Emacs process can produce and load
+ natively compiled Lisp code, call
+ @code{native-comp-available-p} (@pxref{Native-Compilation Functions}).
+diff --git a/lisp/emacs-lisp/comp.el b/lisp/emacs-lisp/comp.el
+index de3cfcf..f4f4fc3 100644
+--- a/lisp/emacs-lisp/comp.el
++++ b/lisp/emacs-lisp/comp.el
+@@ -101,13 +101,29 @@ and above."
+   :type '(repeat string)
+   :version "28.1")
+ 
+-(defcustom native-comp-driver-options
+-  (cond ((eq system-type 'darwin) '("-Wl,-w"))
+-        ((eq system-type 'cygwin) '("-Wl,-dynamicbase")))
++(defun comp--default-driver-options (&optional directory)
++  "Return the default value of `native-comp-driver-options'.
++On MS-Windows, use the assembler, the linker and the libraries in the
++folder lib/gcc of Emacs, if it has them.  DIRECTORY is the folder of the
++Emacs program, and defaults to `invocation-directory'."
++  (pcase system-type
++    ('darwin '("-Wl,-w"))
++    ('cygwin '("-Wl,-dynamicbase"))
++    ('windows-nt
++     (let ((tools (expand-file-name "../lib/gcc/"
++                                    (or directory invocation-directory))))
++       (when (file-exists-p (expand-file-name "as.exe" tools))
++         (list (concat "-B" tools)))))))
++
++(defcustom native-comp-driver-options (comp--default-driver-options)
+   "Options passed verbatim to the native compiler's back-end driver.
+ Note that not all options are meaningful; typically only the options
+ affecting the assembler and linker are likely to be useful.
+ 
++On MS-Windows, the default value names the folder lib/gcc beside the
++folder of the Emacs program, if it contains an assembler.  Otherwise the
++compiler looks for the assembler and the linker in PATH.
++
+ Passing these options is only available in libgccjit version 9
+ and above."
+   :type '(repeat string)
+diff --git a/src/comp.c b/src/comp.c
+index 0ac980e..e1b0e0a 100644
+--- a/src/comp.c
++++ b/src/comp.c
+@@ -4895,10 +4895,24 @@ DEFUN ("comp--compile-ctxt-to-file0", Fcomp__compile_ctxt_to_file0,
+   Lisp_Object encoded_tmp_file = ENCODE_FILE (tmp_file);
+ #ifdef WINDOWSNT
+   encoded_tmp_file = ansi_encode_filename (encoded_tmp_file);
++
++  /* The linker of MinGW-w64 decodes the names of files with the locale
++     that its libintl chooses.  Without an environment variable for it,
++     that is not always the encoding of the arguments, and then a name
++     with an accent fails.  The locale "C" stands for the latter.  */
++  char old_locale[100];
++  DWORD old_size
++    = GetEnvironmentVariableA ("LC_ALL", old_locale, sizeof old_locale);
++  SetEnvironmentVariableA ("LC_ALL", "C");
+ #endif
+   gcc_jit_context_compile_to_file (comp.ctxt,
+ 				   GCC_JIT_OUTPUT_KIND_DYNAMIC_LIBRARY,
+ 				   SSDATA (encoded_tmp_file));
++#ifdef WINDOWSNT
++  SetEnvironmentVariableA ("LC_ALL",
++			   0 < old_size && old_size < sizeof old_locale
++			   ? old_locale : NULL);
++#endif
+ 
+   const char *err =  gcc_jit_context_get_first_error (comp.ctxt);
+   if (err)
+diff --git a/test/misc/test-windows.el b/test/misc/test-windows.el
+index 7518f5e..2516e64 100644
+--- a/test/misc/test-windows.el
++++ b/test/misc/test-windows.el
+@@ -434,6 +434,35 @@ SCRIPT has the value of `test-windows-monitors-script'."
+       (should (< normal fullscreen))
+       (should (= fullscreen after)))))
+ 
++;; The zip for MS-Windows has an assembler and a linker for the compiler.
++(declare-function comp--default-driver-options "comp" (&optional directory))
++
++(ert-deftest test-windows-native-compiler-programs ()
++  "The native compiler uses the assembler of Emacs, if there is one."
++  (skip-unless (eq system-type 'windows-nt))
++  (require 'comp)
++  (ert-with-temp-directory directory
++    (let ((programs (file-name-as-directory (expand-file-name "bin" directory)))
++          (tools (file-name-as-directory (expand-file-name "lib/gcc" directory))))
++      (make-directory tools t)
++      (should-not (comp--default-driver-options programs))
++      (write-region "" nil (expand-file-name "as.exe" tools) nil 'silent)
++      (should (equal (comp--default-driver-options programs)
++                     (list (concat "-B" tools)))))))
++
++(ert-deftest test-windows-native-compiler ()
++  "Emacs can compile a file to native code in a folder with an accent."
++  (skip-unless (and (eq system-type 'windows-nt) (native-comp-available-p)))
++  (ert-with-temp-directory directory
++    :suffix " caf\u00e9"
++    (let ((file (expand-file-name "test.el" directory))
++          (output (expand-file-name "test.eln" directory)))
++      (with-temp-file file
++        (insert ";;; -*- lexical-binding: t -*-\n"
++                "(defun test-windows-native (x) (+ x 41))\n"))
++      (native-compile file output)
++      (should (file-exists-p output)))))
++
+ ;; Programs in a pseudo console believe that they run in a terminal.
+ (defun test-windows-start-console (size &rest command)
+   "Start COMMAND in a pseudo console of SIZE, and return the process.
