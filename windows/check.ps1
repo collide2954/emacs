@@ -15,7 +15,8 @@ New-Item -ItemType Directory -Path "$top/data" | Out-Null
 Set-Content "$env:HOME/.emacs" ';;; -*- lexical-binding: t -*-', '(kill-emacs 1)'
 Set-Content "$top/data/init.el" ';;; -*- lexical-binding: t -*-', '(add-hook (quote window-setup-hook) (lambda ()
   (run-at-time 5 nil (lambda ()
-    (write-region (format "%s, %s, font %s" user-init-file window-system (frame-parameter nil (quote font)))
+    (write-region (format "%s, %s, font %s%s" user-init-file window-system (frame-parameter nil (quote font))
+                          (if (get-buffer "*Warnings*") (with-current-buffer "*Warnings*" (concat "\n" (buffer-string))) ""))
                   nil (expand-file-name "started.txt" user-emacs-directory))))
   (run-at-time 15 nil (function kill-emacs))))'
 Start-Process "$top/Emacs.exe"
@@ -25,6 +26,7 @@ foreach ($second in 1..60) {
 }
 if (-not (Test-Path "$top/data/started.txt")) { throw 'Emacs.exe did not start with the settings in the folder data' }
 Get-Content "$top/data/started.txt"
+$warned = Select-String -Quiet -Pattern 'Warning' -Path "$top/data/started.txt"
 
 # A picture of the screen, to look at
 Add-Type -AssemblyName System.Windows.Forms, System.Drawing
@@ -32,3 +34,5 @@ $screen = [System.Windows.Forms.Screen]::PrimaryScreen.Bounds
 $picture = New-Object System.Drawing.Bitmap $screen.Width, $screen.Height
 [System.Drawing.Graphics]::FromImage($picture).CopyFromScreen($screen.Location, [System.Drawing.Point]::Empty, $screen.Size)
 $picture.Save("$PSScriptRoot/out/screen.png")
+
+if ($warned) { throw 'Emacs shows a warning at the start' }

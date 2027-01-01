@@ -32,6 +32,7 @@ source=$work/source
 root=$work/$name
 libraries=$MINGW_PREFIX/bin
 
+touch "$work/linker-packages"
 echo "==> Building $tag with $patches patches in $work"
 ./source.sh "${next[@]}" "$source"
 # The start screen shows the number of patches, and this list behind it.
@@ -97,14 +98,33 @@ grep -v '^#' "$here/tools" | while read -r tool; do
   add_libraries /usr/bin "$root/tools/bin" "${needs[@]}"
 done
 
+# Emacs compiles the Lisp files of the user to native code, with these files. They are those that the linker opens.
+if [ "$native" = aot ]; then
+  echo "==> Adding the assembler and the linker"
+  compiler=$root/lib/gcc
+  mkdir -p "$compiler"
+  for program in as ld; do
+    cp "$libraries/$program.exe" "$compiler/"
+    mapfile -t needs < <(imports "$compiler/$program.exe")
+    add_libraries "$libraries" "$compiler" "${needs[@]}"
+  done
+  for file in dllcrt2.o crtbegin.o crtend.o default-manifest.o lib{gcc,gcc_s,mingw32,mingwex,moldname,msvcrt,pthread}.a \
+    lib{advapi32,kernel32,shell32,user32}.a; do
+    from=$(gcc -print-file-name="$file")
+    [ -f "$from" ] || die "no $file for the linker"
+    cp "$from" "$compiler/"
+    pacman --query --owns --quiet "$(cygpath --unix "$from")" >>"$work/linker-packages"
+  done
+fi
+
 # Where each library and tool comes from. MSYS2 has their source code under the same names.
 {
   echo "The libraries and tools in this folder come from these packages of MSYS2, https://packages.msys2.org:"
-  for file in "$root"/bin/*.dll "$root"/tools/bin/*; do
+  for file in "$root"/bin/*.dll "$root"/tools/bin/* "$root"/lib/gcc/*.{exe,dll}; do
     for from in "$libraries" /usr/bin; do
       [ ! -f "$from/${file##*/}" ] || pacman --query --owns --quiet "$from/${file##*/}"
     done
-  done | sort -u | xargs pacman --query
+  done | cat - "$work/linker-packages" | sort -u | xargs pacman --query
   echo
   echo "The grammars for tree-sitter:"
   grep -v '^#' "$here/grammars"

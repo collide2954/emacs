@@ -16,7 +16,11 @@
                          (insert-file-contents (expand-file-name "PATCHES" data-directory))
                          (count-lines (point-min) (point-max)))))
 (unless (getenv "CHECK_QUICK")
-  (check "native Lisp" (native-comp-function-p (symbol-function 'forward-sexp))))
+  (check "native Lisp" (native-comp-function-p (symbol-function 'forward-sexp)))
+  (check "native compiler"
+         (condition-case failure
+             (= (funcall (native-compile '(lambda (x) (+ x 41))) 1) 42)
+           (error (princ (format "%S\n" failure)) nil))))
 (dolist (type '(png jpeg gif tiff svg webp))
   (check (format "images: %s" type) (init-image-library type)))
 (check "GnuTLS" (gnutls-available-p))
