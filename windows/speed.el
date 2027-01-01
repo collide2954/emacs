@@ -93,8 +93,48 @@
         (dotimes (_ 50) (insert "x") (let ((inhibit-message t)) (save-buffer)))
         (kill-buffer)))))
 
+;; What it takes to draw.  This Emacs has no window, so it starts others.
+(defun speed-in-window (code)
+  "Run CODE in a new Emacs with a window, and return the milliseconds that it reports.
+CODE is a form, and its value is that number."
+  (let ((file (expand-file-name "window" speed-folder))
+        (w32-start-process-show-window t))
+    (call-process (expand-file-name invocation-name invocation-directory)
+                  nil nil nil "-Q" "--eval"
+                  (prin1-to-string
+                   `(unwind-protect
+                        (progn
+                          (run-at-time 60 nil #'kill-emacs)
+                          (require 'benchmark)
+                          (find-file (locate-library "simple.el"))
+                          (redisplay t)
+                          (write-region (prin1-to-string (* 1000 ,code)) nil ,file))
+                      (kill-emacs))))
+    (with-temp-buffer
+      (insert-file-contents file)
+      (read (current-buffer)))))
+
+(pcase-dolist
+    (`(,what ,code)
+     '(("scroll through 100 screens of Lisp"
+        (benchmark-elapse (dotimes (_ 100) (scroll-up) (redisplay t))))
+       ("scroll 300 lines, one after the other"
+        (benchmark-elapse (dotimes (_ 300) (scroll-up 1) (redisplay t))))
+       ("type 300 characters"
+        (progn (goto-char (point-min)) (forward-line 20) (end-of-line)
+               (benchmark-elapse
+                 (dotimes (_ 300) (insert "x") (redisplay t)))))
+       ("draw the window again 100 times"
+        (benchmark-elapse (dotimes (_ 100) (redraw-display) (redisplay t))))))
+  (princ (format "%9.1f  %s\n"
+                 (min (speed-in-window code) (speed-in-window code)) what)))
+
 ;; Emacs itself
 (let ((emacs (expand-file-name invocation-name invocation-directory)))
+  (let ((w32-start-process-show-window t))
+    (speed "start Emacs with a window" 5
+      (call-process emacs nil nil nil "-Q" "--eval"
+                    "(progn (redisplay t) (kill-emacs))")))
   (speed "start Emacs without a window" 5 (call-process emacs nil nil nil "-Q" "--batch"))
   (speed "load the library Org" 2
     (call-process emacs nil nil nil "-Q" "--batch" "-l" "org")))
