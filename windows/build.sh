@@ -32,6 +32,7 @@ source=$work/source
 root=$work/$name
 libraries=$MINGW_PREFIX/bin
 
+mkdir -p "$work"
 touch "$work/linker-packages"
 echo "==> Building $tag with $patches patches in $work"
 ./source.sh "${next[@]}" "$source"

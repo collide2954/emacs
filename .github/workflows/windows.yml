@@ -33,6 +33,8 @@ jobs:
         run: ./windows/build.sh --next --quick
       - name: Check the folder
         run: CHECK_QUICK=1 /d/work/emacs-*/bin/emacs.exe -Q --batch -l windows/check.el
+      - name: Measure the speed
+        run: /d/work/emacs-*/bin/emacs.exe -Q --batch -l windows/speed.el
       - name: Run the tests
         timeout-minutes: 60
         run: ./windows/test.sh /d/work/source
