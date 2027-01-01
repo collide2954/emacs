@@ -38,8 +38,9 @@ jobs:
       - name: Build without native Lisp
         run: |
           if [ "$PLAIN" = true ]; then
-            rm patches/*.patch next/*.patch
-            truncate --size=0 patches/series next/series
+            # Emacs does not build with the present library of tree-sitter otherwise.
+            find patches next -name '*.patch' ! -name '*-Support-Tree-sitter-*-in-the-MinGW-builds.patch' -delete
+            for folder in patches next; do (cd $folder; find . -name '*.patch' -printf '%P\n' | sort >series); done
           fi
           ./windows/build.sh --next --quick
       - name: Check the folder

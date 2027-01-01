@@ -1,0 +1,124 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Brett Gilio <194427610+collide2954@users.noreply.github.com>
+Date: Fri, 1 Jan 2027 05:42:17 +0000
+Subject: [PATCH] Use Consolas as the default font on MS-Windows
+
+Courier New has thin lines that are hard to read on a screen.  Each
+version of Windows since Vista has Consolas.
+
+* src/w32fns.c (w32_default_font_parameter): Try Consolas first.
+* lisp/faces.el (face-font-family-alternatives): Prefer Courier New for
+"Monospace Serif" on MS-Windows, because that font must be different
+from the default one.
+* doc/emacs/msdos.texi (Windows Fonts): Describe the default font.
+* test/misc/test-windows.el (test-windows-default-font): New test.
+
+diff --git a/doc/emacs/msdos.texi b/doc/emacs/msdos.texi
+index 918ebff..6fa48ae 100644
+--- a/doc/emacs/msdos.texi
++++ b/doc/emacs/msdos.texi
+@@ -1011,6 +1011,10 @@ when @code{lpr-command} is not @code{""}.  If the variable
+ @section Specifying Fonts on MS-Windows
+ @cindex font specification (MS Windows)
+ 
++  The default font is Consolas with 11 points, which every version of
++Windows since Vista has.  If it is missing, Emacs uses Courier New with
++10 points.
++
+   Fonts are specified by their name, size and optional properties.
+ The format for specifying fonts comes from the fontconfig library used
+ in modern Free desktops:
+diff --git a/lisp/faces.el b/lisp/faces.el
+index 94da4ba..763c3da 100644
+--- a/lisp/faces.el
++++ b/lisp/faces.el
+@@ -100,7 +100,7 @@ a font height that isn't optimal."
+ ;; In that situation, Monospace and Sans Serif are unavailable, and we
+ ;; turn to the courier and helv families, which are generally available.
+ (defcustom face-font-family-alternatives
+-  '(("Monospace" "Cascadia Code" "Lucida Console" "courier" "fixed")
++  `(("Monospace" "Cascadia Code" "Lucida Console" "courier" "fixed")
+ 
+     ;; Monospace Serif is an Emacs invention, intended to work around
+     ;; portability problems when using Courier.  It should work well
+@@ -114,9 +114,11 @@ a font height that isn't optimal."
+ 
+      ;; This looks good on GNU/Linux.
+      "Courier 10 Pitch"
+-     ;; This looks good on MS-Windows and OS X.  Note that this is
+-     ;; actually a sans-serif font, but it's here for lack of a better
+-     ;; alternative.
++     ;; On MS-Windows, Consolas is the default font, so it would look no
++     ;; different.
++     ,@(if (eq system-type 'windows-nt) '("Courier New"))
++     ;; This looks good on OS X.  Note that this is actually a sans-serif
++     ;; font, but it's here for lack of a better alternative.
+      "Consolas"
+      ;; This looks good on macOS.  "Courier" looks good too, but is
+      ;; jagged on GNU/Linux and so is listed later as "courier".
+@@ -126,8 +128,8 @@ a font height that isn't optimal."
+      "FreeMono" "Nimbus Mono L"
+      ;; These are aliased and look jagged.
+      "courier" "fixed"
+-     ;; Omit Courier New, as it is the default MS-Windows font and so
+-     ;; would look no different, and is pretty faint on other platforms.
++     ;; Omit Courier New elsewhere, as it is pretty faint on other
++     ;; platforms.
+      )
+ 
+     ;; This is present for backward compatibility.
+diff --git a/src/w32fns.c b/src/w32fns.c
+index d5a1219..5f8129a 100644
+--- a/src/w32fns.c
++++ b/src/w32fns.c
+@@ -6314,7 +6314,8 @@ w32_default_font_parameter (struct frame *f, Lisp_Object parms)
+     {
+       int i;
+       static const char *names[]
+-	= { "Courier New-10",
++	= { "Consolas-11",
++	    "Courier New-10",
+ 	    "-*-Courier-normal-r-*-*-13-*-*-*-c-*-iso8859-1",
+ 	    "-*-Fixedsys-normal-r-*-*-12-*-*-*-c-*-iso8859-1",
+ 	    "Fixedsys",
+diff --git a/test/misc/test-windows.el b/test/misc/test-windows.el
+index 658da0e..c056fc9 100644
+--- a/test/misc/test-windows.el
++++ b/test/misc/test-windows.el
+@@ -344,6 +344,36 @@ It must not use another directory or file instead."
+   "A script that moves a frame to a monitor with another scale.
+ No such monitor is necessary: the script sends the message of Windows.")
+ 
++(ert-deftest test-windows-default-font ()
++  "The default font is Consolas if Windows has it, and not that of Info."
++  (skip-unless (eq system-type 'windows-nt))
++  (ert-with-temp-file output
++    (let ((w32-start-process-show-window t))
++      (call-process
++       (expand-file-name invocation-name invocation-directory)
++       nil nil nil "-Q" "--eval"
++       (prin1-to-string
++        `(unwind-protect
++             (write-region
++              (prin1-to-string
++               (list (and (member "Consolas" (font-family-list)) t)
++                     (face-attribute 'default :family)
++                     (face-attribute 'default :height)
++                     (face-attribute 'fixed-pitch-serif :family)))
++              nil ,output)
++           (kill-emacs)))))
++    (pcase-let ((`(,consolas ,family ,height ,serif)
++                 (read (with-temp-buffer
++                         (insert-file-contents output)
++                         (buffer-string)))))
++      (ert-info ((format "%S, %S, %S" family height serif))
++        (if consolas
++            (progn
++              (should (equal family "Consolas"))
++              (should (<= 108 height 112))
++              (should-not (equal serif family)))
++          (should (equal family "Courier New")))))))
++
+ (defun test-windows-write-frame-sizes (script output)
+   "Write the sizes of the selected frame to OUTPUT, and kill Emacs.
+ There are three: at the present scale, half as large again, and back.

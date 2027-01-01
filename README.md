@@ -83,7 +83,7 @@ zip for 30 days. The zip needs no installation: unpack it into any folder, and s
 `bin`, Emacs keeps the settings there.
 
 Emacs itself fails some of its tests on Windows. To find out which, start the workflow by hand with the input `plain`. It
-then only runs the tests, without the patches.
+then only runs the tests, without the patches, except for the one that lets Emacs find the library of tree-sitter.
 
 | File in `windows` | Content |
 |:--|:--|

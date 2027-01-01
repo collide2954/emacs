@@ -132,7 +132,7 @@ index 918f104..c3c87a1 100644
    }
  }
 diff --git a/test/misc/test-windows.el b/test/misc/test-windows.el
-index a32b316..d1d60cb 100644
+index a32b316..bba0e4d 100644
 --- a/test/misc/test-windows.el
 +++ b/test/misc/test-windows.el
 @@ -88,11 +88,14 @@ This needs Windows 10 1903 and the UCRT library, as in our build."
@@ -186,7 +186,7 @@ index a32b316..d1d60cb 100644
      (kill-emacs)))
  
  (ert-deftest test-windows-monitor-scale ()
-@@ -376,12 +385,12 @@ SCRIPT has the value of `test-windows-scale-script'."
+@@ -376,15 +385,16 @@ SCRIPT has the value of `test-windows-scale-script'."
                      "--eval"
                      (format "(test-windows-write-frame-sizes %S %S)"
                              test-windows-scale-script output)))
@@ -197,7 +197,14 @@ index a32b316..d1d60cb 100644
                            (buffer-string))))
                   (ratios (cl-mapcar (lambda (a b) (/ b 1.0 a)) first larger)))
 -      (ert-info ((format "%S, %S, %S" first larger last))
+-        ;; Columns and lines
+-        (should (< 0.9 (nth 0 ratios) 1.1))
+-        (should (< 0.9 (nth 1 ratios) 1.1))
 +      (ert-info ((format "%S, %S, %S, %s" first larger last messages))
-         ;; Columns and lines
-         (should (< 0.9 (nth 0 ratios) 1.1))
-         (should (< 0.9 (nth 1 ratios) 1.1))
++        (should (< 0.9 (nth 0 ratios) 1.1)) ; columns
++        ;; Lines.  The monitor is the same, so Windows does not make the
++        ;; title bar and the menu bar larger, and more lines fit.
++        (should (< 0.9 (nth 1 ratios) 1.2))
+         ;; The text, the frame and the scroll bar
+         (should (< 1.35 (nth 2 ratios) 1.65))
+         (should (< 1.45 (nth 3 ratios) 1.55))

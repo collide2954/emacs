@@ -25,3 +25,6 @@
 0254-Adapt-the-tests-of-the-patches-to-MS-Windows.patch
 0255-Find-the-true-name-of-a-file-faster-on-MS-Windows.patch
 0256-Let-Lisp-threads-wait-for-programs-on-MS-Windows.patch
+0257-Avoid-re-centering-window-when-point-is-in-invisible.patch
+0258-Fix-SGML-indention-of-unfinished-close-tags.patch
+0259-Use-Consolas-as-the-default-font-on-MS-Windows.patch
