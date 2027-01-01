@@ -81,6 +81,12 @@
     (speed "true names of 2000 files" 3 (mapc #'file-truename files))
     (speed "visit and kill 200 files" 3
       (dolist (file (take 200 files)) (kill-buffer (find-file-noselect file))))
+    (let ((vc-handled-backends nil))
+      (speed "visit and kill 200 files, without version control" 3
+        (dolist (file (take 200 files)) (kill-buffer (find-file-noselect file)))))
+    (speed "read 200 files into a buffer" 3
+      (with-temp-buffer
+        (dolist (file (take 200 files)) (insert-file-contents file nil nil nil t))))
     (speed "change and save a file 50 times" 3
       (with-current-buffer (find-file-noselect (car files))
         (setq-local make-backup-files nil)

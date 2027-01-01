@@ -5,10 +5,14 @@ on:
     branches: [patches]
     paths: [.github/workflows/windows.yml, 'windows/**', 'patches/**', 'next/**', release, source.sh]
   workflow_dispatch:
+    inputs:
+      plain:
+        description: Only run the tests of Emacs without the patches, for a comparison
+        type: boolean
 permissions:
   contents: read
 concurrency:
-  group: windows
+  group: windows${{ inputs.plain && '-plain' || '' }}
   cancel-in-progress: true
 defaults:
   run:
@@ -22,6 +26,8 @@ jobs:
   test:
     runs-on: windows-2025
     timeout-minutes: 90
+    env:
+      PLAIN: ${{ inputs.plain }}
     steps:
       - &lines
         name: Keep the line endings of the files
@@ -30,8 +36,11 @@ jobs:
       - &checkout
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
       - name: Build without native Lisp
-        run: ./windows/build.sh --next --quick
+        run: |
+          [ "$PLAIN" != true ] || truncate --size=0 patches/series next/series
+          ./windows/build.sh --next --quick
       - name: Check the folder
+        if: ${{ !inputs.plain }}
         run: CHECK_QUICK=1 /d/work/emacs-*/bin/emacs.exe -Q --batch -l windows/check.el
       - name: Measure the speed
         run: /d/work/emacs-*/bin/emacs.exe -Q --batch -l windows/speed.el
@@ -48,6 +57,7 @@ jobs:
             D:/work/source/test/**/*.log
           retention-days: 30
   zip:
+    if: ${{ !inputs.plain }}
     runs-on: windows-2025
     timeout-minutes: 240
     steps:

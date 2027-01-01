@@ -82,6 +82,9 @@ Each push that changes a patch or the folder `windows` starts the workflow `Wind
 zip for 30 days. The zip needs no installation: unpack it into any folder, and start `Emacs.exe`. With a folder `data` beside
 `bin`, Emacs keeps the settings there.
 
+Emacs itself fails some of its tests on Windows. To find out which, start the workflow by hand with the input `plain`. It
+then only runs the tests, without the patches.
+
 | File in `windows` | Content |
 |:--|:--|
 | `build.sh` | Builds the zip in the UCRT64 shell of MSYS2 |
