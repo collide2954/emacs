@@ -38,3 +38,5 @@
 0267-Read-XPM-images-without-libXpm-on-MS-Windows.patch
 0268-Do-not-draw-an-unchanged-scroll-bar-again-on-MS-Wind.patch
 0269-Use-the-hidden-console-of-Emacs-for-synchronous-prog.patch
+0270-Let-C-g-end-the-wait-for-a-silent-program-on-MS-Wind.patch
+0271-Ask-Git-only-once-for-the-state-revision-and-branch-.patch

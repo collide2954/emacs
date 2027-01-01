@@ -1,0 +1,302 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Brett Gilio <194427610+collide2954@users.noreply.github.com>
+Date: Fri, 1 Jan 2027 13:50:19 +0000
+Subject: [PATCH] Let C-g end the wait for a silent program on MS-Windows
+
+A synchronous subprocess whose output goes to a buffer could not be
+interrupted before it wrote something or ended: Emacs was in a call of
+'read' for the pipe, which C-g did not end.  For example, C-g had no
+effect while Git waited for a filter or compressed a large file.
+* src/w32xfns.c (reading_thread, reading_critsect): New variables.
+(init_crit, delete_crit): Initialize and delete reading_critsect.
+(quit_pending, end_quittable_read): New functions.
+(w32_begin_quittable_read, w32_end_quittable_read): New functions.
+(signal_quit): End a read that waits.
+* src/w32.h: Declare the new functions.
+* src/w32.c (sys_read): Return EINTR if C-g ended the call.
+* src/sysdep.c (emacs_intr_read) [WINDOWSNT]: Let C-g end the call if
+it is interruptible.
+* doc/emacs/msdos.texi (Windows Processes): Say that C-g works for a
+program that has not written anything.
+* test/misc/test-windows.el (test-windows-quit): Insert the output
+into the buffer.
+(test-windows-write-console, test-windows-quit-program): Also test a
+program that writes nothing.
+
+diff --git a/doc/emacs/msdos.texi b/doc/emacs/msdos.texi
+index e09830b..8362597 100644
+--- a/doc/emacs/msdos.texi
++++ b/doc/emacs/msdos.texi
+@@ -875,8 +875,8 @@ A Lisp program that reads binary data from a program must therefore bind
+ make one than to start a small program.  If Emacs has a window, it also
+ has a hidden console, and a synchronous subprocess uses that one if
+ nothing else does.  Therefore, @w{@kbd{C-g}} during such a program sends
+-@kbd{Ctrl+C} to it and to the programs that it started, and a second
+-@w{@kbd{C-g}} ends them all.  An asynchronous subprocess gets a console
++@kbd{Ctrl+C} to it and to the programs that it started, also if it has
++not written anything yet, and a second @w{@kbd{C-g}} ends them all.  An asynchronous subprocess gets a console
+ of its own, unless @code{w32-start-process-share-console} is
+ non-@code{nil}.
+ 
+diff --git a/src/sysdep.c b/src/sysdep.c
+index 2938075..8f15526 100644
+--- a/src/sysdep.c
++++ b/src/sysdep.c
+@@ -2774,6 +2774,20 @@ emacs_intr_read (int fd, void *buf, ptrdiff_t nbyte, bool interruptible)
+     {
+       if (interruptible)
+ 	maybe_quit ();
++#ifdef WINDOWSNT
++      if (interruptible)
++	{
++	  if (!w32_begin_quittable_read ())
++	    {
++	      result = -1;
++	      errno = EINTR;
++	      continue;
++	    }
++	  result = read (fd, buf, nbyte);
++	  w32_end_quittable_read ();
++	  continue;
++	}
++#endif
+       result = read (fd, buf, nbyte);
+     }
+   while (result < 0 && errno == EINTR);
+diff --git a/src/w32.c b/src/w32.c
+index 7ce2b96..686c38a 100644
+--- a/src/w32.c
++++ b/src/w32.c
+@@ -9430,7 +9430,15 @@ sys_read (int fd, char * buffer, unsigned int count)
+ 	  if (nread >= 0)
+ 	    nchars += nread;
+ 	  else if (nchars == 0)
+-	    nchars = nread;
++	    {
++	      /* C-g ended the call, see end_quittable_read.  */
++	      if (_doserrno == ERROR_OPERATION_ABORTED)
++		{
++		  errno = EINTR;
++		  return -1;
++		}
++	      nchars = nread;
++	    }
+ 	}
+ 
+       if (nchars <= 0)
+@@ -9451,7 +9459,11 @@ sys_read (int fd, char * buffer, unsigned int count)
+ 	}
+     }
+   else
+-    nchars = _read (fd, buffer, count);
++    {
++      nchars = _read (fd, buffer, count);
++      if (nchars < 0 && _doserrno == ERROR_OPERATION_ABORTED)
++	errno = EINTR;
++    }
+ 
+   return nchars;
+ }
+diff --git a/src/w32.h b/src/w32.h
+index 3d578e9..bc5b211 100644
+--- a/src/w32.h
++++ b/src/w32.h
+@@ -238,6 +238,10 @@ extern void register_child (pid_t, int);
+ /* True while Emacs starts a program and then waits for its end.  */
+ extern bool w32_child_is_synchronous;
+ 
++/* From w32xfns.c: let C-g end a call of `read'.  */
++extern bool w32_begin_quittable_read (void);
++extern void w32_end_quittable_read (void);
++
+ /* Support for a terminal of a subprocess.  */
+ extern bool w32_child_in_pseudo_console;
+ extern bool w32_pseudo_console_p (void);
+diff --git a/src/w32xfns.c b/src/w32xfns.c
+index 94ddfa3..7a94016 100644
+--- a/src/w32xfns.c
++++ b/src/w32xfns.c
+@@ -40,6 +40,10 @@ typedef enum _WTS_VIRTUAL_CLASS {
+ #include "lisp.h"
+ #include "frame.h"
+ #include "w32term.h"
++#include "w32common.h"
++#ifdef WINDOWSNT
++# include "w32.h"
++#endif
+ 
+ #define myalloc(cb) GlobalAllocPtr (GPTR, cb)
+ #define myfree(lp) GlobalFreePtr (lp)
+@@ -54,10 +58,18 @@ static HANDLE input_available = NULL;
+ extern HANDLE interrupt_handle;
+ HANDLE interrupt_handle = NULL;
+ 
++/* The thread that is in a call of `read' which C-g shall end, or zero.
++   The critical section makes sure that no other call of that thread
++   is ended.  It exists if interrupt_handle does.  */
++static DWORD volatile reading_thread;
++static CRITICAL_SECTION reading_critsect;
++
+ void
+ init_crit (void)
+ {
+   InitializeCriticalSection (&critsect);
++  if (!interrupt_handle)
++    InitializeCriticalSection (&reading_critsect);
+ 
+   /* For safety, input_available should only be reset by get_next_msg
+      when the input queue is empty, so make it a manual reset event. */
+@@ -105,6 +117,7 @@ delete_crit (void)
+     {
+       CloseHandle (interrupt_handle);
+       interrupt_handle = NULL;
++      DeleteCriticalSection (&reading_critsect);
+     }
+ 
+ #if HAVE_W32NOTIFY
+@@ -125,12 +138,95 @@ delete_crit (void)
+ #endif
+ }
+ 
++/* Return true if C-g was typed and may have an effect.  */
++static bool
++quit_pending (void)
++{
++  return !NILP (Vquit_flag) && NILP (Vinhibit_quit);
++}
++
++/* Let C-g end the call of `read' that this thread is about to make.
++   Return false if C-g was typed already, and there should be no call.
++   Otherwise, call w32_end_quittable_read after the call.  */
++bool
++w32_begin_quittable_read (void)
++{
++  if (!interrupt_handle)
++    return true;
++  EnterCriticalSection (&reading_critsect);
++  reading_thread = GetCurrentThreadId ();
++  bool quit = quit_pending ();
++  if (quit)
++    reading_thread = 0;
++  LeaveCriticalSection (&reading_critsect);
++  return !quit;
++}
++
++void
++w32_end_quittable_read (void)
++{
++  if (interrupt_handle)
++    {
++      int err = errno;
++      EnterCriticalSection (&reading_critsect);
++      reading_thread = 0;
++      LeaveCriticalSection (&reading_critsect);
++      errno = err;
++    }
++}
++
++typedef BOOL (WINAPI *CancelSynchronousIo_Proc) (HANDLE);
++
++/* End the `read' of the thread that is in one which C-g shall end.  A
++   program that Emacs waits for may be silent for long, and `read' would
++   not return before that program writes something or ends.  */
++static void
++end_quittable_read (void)
++{
++  static CancelSynchronousIo_Proc cancel_synchronous_io;
++  static bool initialized;
++
++  if (!initialized)
++    {
++      initialized = true;
++      /* This exists since Windows Vista.  */
++      cancel_synchronous_io = (CancelSynchronousIo_Proc)
++	get_proc_addr (GetModuleHandle ("kernel32.dll"),
++		       "CancelSynchronousIo");
++    }
++  if (!cancel_synchronous_io)
++    return;
++
++  /* The thread may be just before or just after the part of `read' that
++     can be ended, so try again for a short time.  */
++  bool again = true;
++  for (int i = 0; again && i < 50; i++)
++    {
++      if (i > 0)
++	Sleep (1);
++      EnterCriticalSection (&reading_critsect);
++      again = reading_thread && quit_pending ();
++      if (again)
++	{
++	  HANDLE thread = OpenThread (THREAD_TERMINATE, FALSE,
++				      reading_thread);
++	  if (thread)
++	    {
++	      again = !cancel_synchronous_io (thread);
++	      CloseHandle (thread);
++	    }
++	}
++      LeaveCriticalSection (&reading_critsect);
++    }
++}
++
+ void
+ signal_quit (void)
+ {
+   /* Make sure this event never remains signaled; if the main thread
+      isn't in a blocking call, then this should do nothing.  */
+   PulseEvent (interrupt_handle);
++  end_quittable_read ();
+ }
+ 
+ void
+diff --git a/test/misc/test-windows.el b/test/misc/test-windows.el
+index af14194..0e9077a 100644
+--- a/test/misc/test-windows.el
++++ b/test/misc/test-windows.el
+@@ -1023,7 +1023,7 @@ menu bar the user has then opened.  Then kill Emacs."
+ 
+ (defun test-windows-quit (presses program &rest args)
+   "Call PROGRAM with ARGS, and press C-g PRESSES times while it runs.
+-Return whether that quit, how many seconds it took, and how many new
++Insert its output into the current buffer.  Return whether that quit, how many seconds it took, and how many new
+ processes of ping.exe were left."
+   (let ((before (test-windows-running "ping.exe"))
+         (keys (start-process
+@@ -1038,7 +1038,7 @@ for ($i = 0; $i -lt %d; $i++) {
+         (start (float-time))
+         quit)
+     (condition-case nil
+-        (apply #'call-process program nil nil nil args)
++        (apply #'call-process program nil t nil args)
+       (quit (setq quit t)))
+     (let ((time (- (float-time) start)))
+       (while (process-live-p keys)
+@@ -1051,7 +1051,7 @@ for ($i = 0; $i -lt %d; $i++) {
+ (defun test-windows-write-console (output keys)
+   "Write facts about the console of programs to OUTPUT, and kill Emacs.
+ If KEYS, also press C-g while programs run."
+-  (run-at-time 100 nil #'kill-emacs)
++  (run-at-time 150 nil #'kill-emacs)
+   (let* ((codepage (lambda ()
+                      (with-temp-buffer
+                        (call-process "cmd" nil t nil "/c" "chcp")
+@@ -1076,6 +1076,9 @@ If KEYS, also press C-g while programs run."
+                facts
+                (list :quit (test-windows-quit
+                             1 "cmd" "/c" "ping -n 30 127.0.0.1")
++                     ;; Nothing arrives that ends the wait for output.
++                     :quit-silent (test-windows-quit
++                                   1 "cmd" "/c" "ping -n 30 127.0.0.1 > nul")
+                      ;; Emacs ignores Ctrl+C.
+                      :quit-again (test-windows-quit
+                                   2 emacs "-Q" "--iconic" "--eval"
+@@ -1104,7 +1107,7 @@ If KEYS, also press C-g while programs run."
+   (skip-unless (and (eq system-type 'windows-nt)
+                     (executable-find "powershell")))
+   (let ((facts (test-windows-call-in-window 'test-windows-write-console t)))
+-    (dolist (fact '(:quit :quit-again))
++    (dolist (fact '(:quit :quit-silent :quit-again))
+       (pcase-let ((`(,quit ,time ,left) (plist-get facts fact)))
+         (should quit)
+         (should (< time 20))

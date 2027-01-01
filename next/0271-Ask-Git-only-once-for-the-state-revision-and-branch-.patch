@@ -1,0 +1,201 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Brett Gilio <194427610+collide2954@users.noreply.github.com>
+Date: Fri, 1 Jan 2027 13:50:19 +0000
+Subject: [PATCH] Ask Git only once for the state, revision and branch of a
+ file
+
+Visiting a file in a Git repository started Git four times, which took
+most of the time to visit it, above all on MS-Windows and over a slow
+connection.  One call of 'git status' can report the state of the file,
+the revision and the branch.
+* lisp/vc/vc-git.el (vc-git--status-v2): New function.
+(vc-git-state): Use it since Git 2.17.
+(vc-git--status-v1): New function, the former body of vc-git-state.
+* test/lisp/vc/vc-git-tests.el (vc-git-test--state-both-ways): New
+function.
+(vc-git-test-state-in-one-call, vc-git-test-programs-for-one-file): New
+tests.
+
+diff --git a/lisp/vc/vc-git.el b/lisp/vc/vc-git.el
+index 34b10de..57ebda7 100644
+--- a/lisp/vc/vc-git.el
++++ b/lisp/vc/vc-git.el
+@@ -399,6 +399,50 @@ in the order given by `git status'."
+     ;;  In other cases, let us return `edited'.
+     (_ 'edited)))
+ 
++;; Asking for the state, the revision and the branch one after the other
++;; starts three programs each time a file is visited, which takes long on
++;; MS-Windows and over a slow connection.  `git status' can report all
++;; three since Git 2.11, and without comparing the branch with its
++;; upstream branch, which can be slow, since Git 2.17.
++(defun vc-git--status-v2 (file)
++  "Ask Git for the state, the revision and the branch of FILE at once.
++Return the state of FILE, like `vc-git-state'.  Remember the revision
++and the branch as properties of FILE, so that `vc-working-revision' and
++`vc-git--symbolic-ref' need not ask Git again."
++  (let ((status (vc-git--run-command-string
++                 file "status" "--porcelain=v2" "--branch"
++                 "--no-ahead-behind" "-z" "--untracked-files"
++                 "--ignored" "--"))
++        codes revision branch)
++    (if (null status)
++        'unregistered
++      (let ((items (split-string status "\0" t)))
++        (while items
++          (let ((item (pop items)))
++            (cond
++             ((string-match "\\`# branch\\.oid \\([[:xdigit:]]+\\)\\'" item)
++              (setq revision (match-string 1 item)))
++             ((string-match "\\`# branch\\.head \\(.+\\)\\'" item)
++              (setq branch (match-string 1 item)))
++             ((string-prefix-p "? " item) (push "??" codes))
++             ((string-prefix-p "! " item) (push "!!" codes))
++             ((string-match "\\`[12u] \\(..\\) " item)
++              ;; This format has a dot where the older one has a space.
++              (push (string-replace "." " " (match-string 1 item)) codes)
++              ;; The former name of a renamed file follows on its own.
++              (when (eq (aref item 0) ?2)
++                (pop items)))))))
++      ;; Git was run in `default-directory', so what it reported about
++      ;; the repository holds for FILE only if both are in the same one.
++      (when (equal (vc-git-root file) (vc-git-root default-directory))
++        (when (and revision (not vc-use-short-revision))
++          (vc-file-setprop file 'vc-working-revision revision))
++        (when branch
++          (vc-file-setprop file 'vc-git-symbolic-ref
++                           (and (not (equal branch "(detached)"))
++                                branch))))
++      (vc-git--git-status-to-vc-state (nreverse codes)))))
++
+ (defun vc-git-state (file)
+   "Git-specific version of `vc-state'."
+   ;; It can't set `needs-update' or `needs-merge'. The rough
+@@ -407,6 +451,12 @@ in the order given by `git status'."
+   ;; corresponding upstream branch, and the file was modified
+   ;; upstream.  We'd need to check against the upstream tracking
+   ;; branch for that (an extra process call or two).
++  (if (version<= "2.17" (vc-git--program-version))
++      (vc-git--status-v2 file)
++    (vc-git--status-v1 file)))
++
++(defun vc-git--status-v1 (file)
++  "Return the state of FILE, for a Git older than version 2.17."
+   (let* ((args
+           `("status" "--porcelain" "-z"
+             ;; Just to be explicit, it's the default anyway.
+diff --git a/test/lisp/vc/vc-git-tests.el b/test/lisp/vc/vc-git-tests.el
+index 96fa3d6..08530a9 100644
+--- a/test/lisp/vc/vc-git-tests.el
++++ b/test/lisp/vc/vc-git-tests.el
+@@ -242,4 +242,110 @@ is absent."
+     (should (equal (string-trim (vc-git-test--run "log" "-1" "--pretty=%s"))
+                    "Second"))))
+ 
++(defun vc-git-test--state-both-ways (file)
++  "Return the state of FILE, and check that old and new Git agree on it."
++  (let ((file (expand-file-name file)))
++    (vc-file-clearprops file)
++    (let ((state (vc-git--status-v2 file)))
++      (should (eq state (vc-git--status-v1 file)))
++      (should (equal (vc-file-getprop file 'vc-working-revision)
++                     (vc-git--rev-parse "HEAD")))
++      (should (equal (vc-file-getprop file 'vc-git-symbolic-ref)
++                     (let ((name (vc-git--run-command-string
++                                  nil "symbolic-ref" "--short" "HEAD")))
++                       (and name (string-trim name)))))
++      state)))
++
++(ert-deftest vc-git-test-state-in-one-call ()
++  "The state, the revision and the branch are right when asked for at once."
++  (skip-unless (executable-find vc-git-program))
++  (skip-unless (version<= "2.17" (vc-git--program-version)))
++  (vc-git-test--with-repo repo
++    (write-region "x\n" nil "before the first commit")
++    (should (eq (vc-git-test--state-both-ways "before the first commit")
++                'unregistered))
++    (vc-git-test--run "add" ".")
++    (should (eq (vc-git-test--state-both-ways "before the first commit")
++                'added))
++    (dolist (name '("same" "edited" "staged" "removed" "missing" "forgotten"
++                    "old name" "with space" "h\u00e9" "# branch.head x"))
++      (write-region (concat name "\n") nil name))
++    (write-region "ignored\n*.o\nbuild/\n" nil ".gitignore")
++    (vc-git-test--run "add" ".")
++    (vc-git-test--run "commit" "-mFirst")
++    (dolist (name '("edited" "staged" "with space" "h\u00e9"))
++      (write-region "more\n" nil name t))
++    (vc-git-test--run "add" "staged")
++    (vc-git-test--run "rm" "-q" "removed")
++    (vc-git-test--run "rm" "-q" "--cached" "forgotten")
++    (vc-git-test--run "mv" "old name" "new name")
++    (delete-file "missing")
++    (make-directory "build")
++    (make-directory "sub/deep" t)
++    (dolist (name '("ignored" "a.o" "build/x" "new" "sub/deep/new"))
++      (write-region "x\n" nil name))
++    (pcase-dolist (`(,name ,state)
++                   '(("same" up-to-date) ("edited" edited) ("staged" edited)
++                     ("removed" removed) ("missing" missing)
++                     ("forgotten" unregistered) ("new name" added)
++                     ("with space" edited) ("h\u00e9" edited)
++                     ("# branch.head x" up-to-date) ("ignored" ignored)
++                     ("a.o" ignored) ("build/x" ignored) ("new" unregistered)
++                     ("sub/deep/new" unregistered)))
++      (ert-info (name :prefix "File: ")
++        (should (eq (vc-git-test--state-both-ways name) state))))
++    (vc-git-test--run "commit" "-qamSecond")
++    ;; A conflict, on a branch with a slash in its name.
++    (vc-git-test--run "checkout" "-q" "-b" "feature/one")
++    (write-region "one\n" nil "same")
++    (vc-git-test--run "commit" "-qamThird")
++    (should (eq (vc-git-test--state-both-ways "same") 'up-to-date))
++    (should (equal (vc-git--symbolic-ref (expand-file-name "same"))
++                   "feature/one"))
++    (vc-git-test--run "checkout" "-q" "-b" "two" "HEAD~1")
++    (write-region "two\n" nil "same")
++    (vc-git-test--run "commit" "-qamFourth")
++    (vc-git--call nil nil "merge" "feature/one")
++    (should (eq (vc-git-test--state-both-ways "same") 'conflict))
++    (vc-git-test--run "merge" "--abort")
++    ;; Without a branch.
++    (vc-git-test--run "checkout" "-q" "--detach")
++    (should (eq (vc-git-test--state-both-ways "same") 'up-to-date))
++    (should-not (vc-git--symbolic-ref (expand-file-name "same")))))
++
++(ert-deftest vc-git-test-programs-for-one-file ()
++  "Visiting and saving a file starts Git only as often as necessary."
++  (skip-unless (executable-find vc-git-program))
++  (skip-unless (version<= "2.17" (vc-git--program-version)))
++  (vc-git-test--with-repo repo
++    (vc-git-test--start-branch)
++    (write-region "x\n" nil "file")
++    (vc-git-test--run "add" "file")
++    (vc-git-test--run "commit" "-mFile")
++    (vc-git-test--run "checkout" "-q" "-b" "topic")
++    (let* ((calls nil)
++           (note (lambda (_infile _buffer command &rest _)
++                   (push command calls)))
++           (buffer nil))
++      (advice-add 'vc-git--call :before note)
++      (unwind-protect
++          (progn
++            (setq buffer (find-file-noselect "file"))
++            (should (equal (reverse calls) '("ls-files" "status")))
++            (with-current-buffer buffer
++              (should (string-match-p "Git-topic" vc-mode))
++              (should (string-match-p
++                       (vc-git--rev-parse "HEAD")
++                       (get-text-property 1 'help-echo vc-mode)))
++              (setq calls nil)
++              (insert "more\n")
++              (save-buffer)
++              (should (equal calls '("status")))
++              (should (string-match-p "Git:topic" vc-mode))))
++        (advice-remove 'vc-git--call note)
++        (when buffer
++          (with-current-buffer buffer
++            (set-buffer-modified-p nil)
++            (kill-buffer)))))))
++
+ ;;; vc-git-tests.el ends here
