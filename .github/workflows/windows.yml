@@ -12,10 +12,16 @@ on:
       compare:
         description: Only measure the drawing with the zips of these runs, such as 53106704239 53114740028
         type: string
+      lisp:
+        description: Only run this Emacs Lisp, with the zip of the run in the next field
+        type: string
+      zip:
+        description: The number of the run with the zip for the Emacs Lisp
+        type: string
 permissions:
   contents: read
 concurrency:
-  group: windows${{ inputs.compare && '-compare' || inputs.plain && '-plain' || '' }}
+  group: windows${{ inputs.lisp && '-lisp' || inputs.compare && '-compare' || inputs.plain && '-plain' || '' }}
   cancel-in-progress: true
 defaults:
   run:
@@ -27,7 +33,7 @@ env:
   WORK: /d/work
 jobs:
   test:
-    if: ${{ !inputs.compare }}
+    if: ${{ !inputs.compare && !inputs.lisp }}
     runs-on: windows-2025
     timeout-minutes: 90
     env:
@@ -65,7 +71,7 @@ jobs:
             D:/work/source/test/**/*.log
           retention-days: 30
   zip:
-    if: ${{ !inputs.plain && !inputs.compare }}
+    if: ${{ !inputs.plain && !inputs.compare && !inputs.lisp }}
     runs-on: windows-2025
     timeout-minutes: 240
     steps:
@@ -95,7 +101,7 @@ jobs:
           if-no-files-found: ignore
           retention-days: 30
   compare:
-    if: ${{ inputs.compare }}
+    if: ${{ inputs.compare && !inputs.lisp }}
     runs-on: windows-2025
     timeout-minutes: 60
     permissions:
@@ -110,3 +116,33 @@ jobs:
           GH_TOKEN: ${{ github.token }}
           RUNS: ${{ inputs.compare }}
         run: ./windows/compare.ps1 $env:RUNS
+  lisp:
+    if: ${{ inputs.lisp }}
+    runs-on: windows-2025
+    timeout-minutes: 30
+    permissions:
+      contents: read
+      actions: read
+    steps:
+      - *lines
+      - *checkout
+      - name: Run the Emacs Lisp
+        shell: pwsh
+        env:
+          GH_TOKEN: ${{ github.token }}
+          LISP: ${{ inputs.lisp }}
+          ZIP: ${{ inputs.zip }}
+        run: |
+          $emacs = ./windows/get-zip.ps1 $env:ZIP
+          $env:OUT = New-Item -ItemType Directory -Path "$env:RUNNER_TEMP/out"
+          Set-Content -NoNewline "$env:RUNNER_TEMP/code.el" $env:LISP
+          & $emacs -Q --batch -l "$env:RUNNER_TEMP/code.el"
+          if ($LASTEXITCODE -ne 0) { throw "Emacs ended with the code $LASTEXITCODE" }
+      - name: Keep the files that it wrote to the folder in OUT
+        if: success() || failure()
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: out
+          path: ${{ runner.temp }}/out
+          if-no-files-found: ignore
+          retention-days: 30

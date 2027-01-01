@@ -89,6 +89,9 @@ The computers of GitHub differ in speed, so the times of two runs cannot be comp
 faster, start the workflow with the input `compare` and the numbers of two or more runs that have a zip. It then measures
 these zips in turns on one computer.
 
+With the inputs `lisp` and `zip`, the workflow only runs the given Emacs Lisp, with the zip of the run in `zip`. It keeps
+the files that the code writes to the folder in the environment variable `OUT`.
+
 | File in `windows` | Content |
 |:--|:--|
 | `build.sh` | Builds the zip in the UCRT64 shell of MSYS2 |
@@ -99,6 +102,7 @@ these zips in turns on one computer.
 | `check.ps1`, `check.el` | The check of the unpacked zip |
 | `speed.el`, `speed-window.el` | The measurement of what is slow on Windows, and its part that draws |
 | `compare.ps1` | The measurement of several zips on one computer |
+| `get-zip.ps1` | The download of a zip for `compare.ps1` and for the input `lisp` |
 | `README.txt` | The readme in the zip |
 
 ## Add a patch

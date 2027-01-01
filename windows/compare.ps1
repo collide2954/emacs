@@ -6,11 +6,7 @@ $ErrorActionPreference = 'Stop'
 try { Set-DisplayResolution -Width 1920 -Height 1080 -Force } catch { "The screen keeps its size: $_" }
 $programs = [ordered]@{}
 foreach ($run in -split $Runs) {
-  if ($run -notmatch '^[0-9]+$') { throw "Not the number of a run: $run" }
-  $folder = Join-Path $env:RUNNER_TEMP "c$run"
-  gh run download $run --repo $env:GITHUB_REPOSITORY --pattern 'emacs-*' --dir $folder
-  if ($LASTEXITCODE -ne 0) { throw "No zip in the run $run" }
-  $programs[$run] = (Get-ChildItem $folder -Recurse -Filter emacs.exe | Where-Object { $_.Directory.Name -eq 'bin' } | Select-Object -First 1).FullName
+  $programs[$run] = & "$PSScriptRoot/get-zip.ps1" $run
   "$run is $($programs[$run])"
 }
 $times = [ordered]@{}
