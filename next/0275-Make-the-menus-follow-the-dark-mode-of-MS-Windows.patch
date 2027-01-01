@@ -1,0 +1,402 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Brett Gilio <194427610+collide2954@users.noreply.github.com>
+Date: Fri, 1 Jan 2027 16:56:08 +0000
+Subject: [PATCH] Make the menus follow the dark mode of MS-Windows
+
+Windows has no documented way to do this.  These functions and messages
+are those that other programs use, and Emacs leaves the menus light if
+Windows lacks them.
+
+* src/w32fns.c (WM_UAHDRAWMENU, WM_UAHDRAWMENUITEM)
+(DARK_MENU_BAR_COLOR, DARK_MENU_HOT_COLOR, DARK_MENU_TEXT_COLOR)
+(DARK_MENU_GRAY_COLOR): New macros.
+(struct uah_menu, struct uah_menu_item): New structures.
+(set_preferred_app_mode_fn, flush_menu_themes_fn)
+(system_parameters_info_for_dpi_fn): New variables.
+(w32_dark_menu_bar_p, w32_fill_menu_rect, w32_draw_dark_menu_bar)
+(w32_draw_dark_menu_bar_item, w32_draw_line_below_dark_menu_bar): New
+functions.
+(w32_applytheme): Make the menus that open dark or light.
+(w32_wnd_proc) <WM_NCACTIVATE, WM_NCPAINT, WM_UAHDRAWMENU>
+<WM_UAHDRAWMENUITEM>: Draw the menu bar.
+(globals_of_w32fns): Look for the functions.
+(w32-follow-system-dark-mode): Doc fix.
+* src/w32menu.c (add_menu_item): Let Windows draw titles since version
+10, because a menu with another title has an old look.
+* doc/emacs/msdos.texi (Windows Misc): Describe this.
+* test/misc/test-windows.el (test-windows-write-menu-bar-color)
+(test-windows-picture-colors, test-windows-dark-menu-bar): New functions
+and test.
+
+diff --git a/doc/emacs/msdos.texi b/doc/emacs/msdos.texi
+index 89bd565..d10daff 100644
+--- a/doc/emacs/msdos.texi
++++ b/doc/emacs/msdos.texi
+@@ -1234,7 +1234,8 @@ click-to-focus policy.
+   On Windows 10 (version 1809 and higher) and Windows 11, Emacs by
+ default follows the system's Light or Dark mode with its text, tool
+ bars, title bars and scroll bars, similar to other programs such as
+-Explorer and Command Prompt.  The dark colors come from the theme
++Explorer and Command Prompt.  Menus follow it in version 1903 of Windows
++10 and higher.  The dark colors of the text come from the theme
+ @code{windows}, and any theme that you load takes precedence over it
+ (@pxref{Custom Themes}).
+ To change the color mode, select @code{Personalization} from
+diff --git a/src/w32fns.c b/src/w32fns.c
+index dd2ede3..2566b2d 100644
+--- a/src/w32fns.c
++++ b/src/w32fns.c
+@@ -109,6 +109,34 @@ typedef enum _WTS_VIRTUAL_CLASS {
+ #define DWMWA_USE_IMMERSIVE_DARK_MODE 20
+ #endif
+ 
++/* Windows sends these messages to draw a menu bar with a theme, and
++   their lParam is a pointer to the structures below.  They are not
++   documented, but programs such as Notepad++ depend on them too.
++   See: https://github.com/adzm/win32-custom-menubar-aero-theme  */
++#define WM_UAHDRAWMENU 0x0091
++#define WM_UAHDRAWMENUITEM 0x0092
++
++struct uah_menu
++{
++  HMENU menu;
++  HDC hdc;
++  DWORD flags;
++};
++
++struct uah_menu_item
++{
++  DRAWITEMSTRUCT draw;
++  struct uah_menu menu;
++  int position;
++  /* More follows, which Emacs does not need.  */
++};
++
++/* The colors of dark menus.  */
++#define DARK_MENU_BAR_COLOR RGB (0x20, 0x20, 0x20)
++#define DARK_MENU_HOT_COLOR RGB (0x3d, 0x3d, 0x3d)
++#define DARK_MENU_TEXT_COLOR RGB (0xff, 0xff, 0xff)
++#define DARK_MENU_GRAY_COLOR RGB (0x9d, 0x9d, 0x9d)
++
+ #ifndef FOF_NO_CONNECTED_ELEMENTS
+ #define FOF_NO_CONNECTED_ELEMENTS 0x2000
+ #endif
+@@ -218,6 +246,8 @@ typedef HRESULT (WINAPI *SetThreadDescription_Proc)
+ 
+ typedef HRESULT (WINAPI * SetWindowTheme_Proc)
+   (IN HWND hwnd, IN LPCWSTR pszSubAppName, IN LPCWSTR pszSubIdList);
++typedef int (WINAPI * SetPreferredAppMode_Proc) (int mode);
++typedef void (WINAPI * FlushMenuThemes_Proc) (void);
+ typedef HRESULT (WINAPI * DwmSetWindowAttribute_Proc)
+   (HWND hwnd, DWORD dwAttribute, IN LPCVOID pvAttribute, DWORD cbAttribute);
+ 
+@@ -258,16 +288,21 @@ static GetTitleBarInfo_Proc get_title_bar_info_fn = NULL;
+ /* These need Windows 10 (1607).  */
+ typedef UINT (WINAPI * GetDpiForWindow_Proc) (HWND);
+ typedef int (WINAPI * GetSystemMetricsForDpi_Proc) (int, UINT);
++typedef BOOL (WINAPI * SystemParametersInfoForDpi_Proc) (UINT, UINT, PVOID,
++							 UINT, UINT);
+ typedef BOOL (WINAPI * AdjustWindowRectExForDpi_Proc)
+   (LPRECT, DWORD, BOOL, DWORD, UINT);
+ static GetDpiForWindow_Proc get_dpi_for_window_fn;
+ static GetSystemMetricsForDpi_Proc get_system_metrics_for_dpi_fn;
+ static AdjustWindowRectExForDpi_Proc adjust_window_rect_ex_for_dpi_fn;
++static SystemParametersInfoForDpi_Proc system_parameters_info_for_dpi_fn;
+ extern IsDebuggerPresent_Proc is_debugger_present;
+ IsDebuggerPresent_Proc is_debugger_present = NULL;
+ extern SetThreadDescription_Proc set_thread_description;
+ SetThreadDescription_Proc set_thread_description = NULL;
+ static SetWindowTheme_Proc SetWindowTheme_fn = NULL;
++static SetPreferredAppMode_Proc set_preferred_app_mode_fn = NULL;
++static FlushMenuThemes_Proc flush_menu_themes_fn = NULL;
+ static DwmSetWindowAttribute_Proc DwmSetWindowAttribute_fn = NULL;
+ static WTSUnRegisterSessionNotification_Proc WTSUnRegisterSessionNotification_fn = NULL;
+ static WTSRegisterSessionNotification_Proc WTSRegisterSessionNotification_fn = NULL;
+@@ -2523,6 +2558,93 @@ w32_read_darkmode (void)
+   return dark;
+ }
+ 
++/* Return true if the menus of HWND are dark and it has a menu bar.  */
++static bool
++w32_dark_menu_bar_p (HWND hwnd)
++{
++  return (w32_darkmode && w32_follow_system_dark_mode
++	  && set_preferred_app_mode_fn && GetMenu (hwnd));
++}
++
++static void
++w32_fill_menu_rect (HDC hdc, RECT *rect, COLORREF color)
++{
++  SetDCBrushColor (hdc, color);
++  FillRect (hdc, rect, GetStockObject (DC_BRUSH));
++}
++
++/* Draw the background of the dark menu bar of HWND on HDC.  */
++static void
++w32_draw_dark_menu_bar (HWND hwnd, HDC hdc)
++{
++  MENUBARINFO info = { .cbSize = sizeof info };
++  RECT window;
++
++  if (GetMenuBarInfo (hwnd, OBJID_MENU, 0, &info)
++      && GetWindowRect (hwnd, &window))
++    {
++      OffsetRect (&info.rcBar, -window.left, -window.top);
++      w32_fill_menu_rect (hdc, &info.rcBar, DARK_MENU_BAR_COLOR);
++    }
++}
++
++/* Draw ITEM of the dark menu bar of HWND.  */
++static void
++w32_draw_dark_menu_bar_item (HWND hwnd, struct uah_menu_item *item)
++{
++  HDC hdc = item->menu.hdc;
++  UINT state = item->draw.itemState;
++  RECT rect = item->draw.rcItem;
++  wchar_t text[256] = L"";
++  MENUITEMINFOW info = { .cbSize = sizeof info, .fMask = MIIM_STRING,
++			 .dwTypeData = text, .cch = ARRAYELTS (text) - 1 };
++  NONCLIENTMETRICSW metrics = { .cbSize = sizeof metrics };
++  HFONT font = NULL, old_font = NULL;
++
++  GetMenuItemInfoW (item->menu.menu, item->position, TRUE, &info);
++  w32_fill_menu_rect (hdc, &rect,
++		      (state & (ODS_HOTLIGHT | ODS_SELECTED)
++		       ? DARK_MENU_HOT_COLOR : DARK_MENU_BAR_COLOR));
++  if (system_parameters_info_for_dpi_fn
++      && system_parameters_info_for_dpi_fn (SPI_GETNONCLIENTMETRICS,
++					    sizeof metrics, &metrics, 0,
++					    w32_window_dpi (hwnd)))
++    font = CreateFontIndirectW (&metrics.lfMenuFont);
++  if (font)
++    old_font = SelectObject (hdc, font);
++  SetBkMode (hdc, TRANSPARENT);
++  SetTextColor (hdc, (state & (ODS_GRAYED | ODS_DISABLED | ODS_INACTIVE)
++		      ? DARK_MENU_GRAY_COLOR : DARK_MENU_TEXT_COLOR));
++  DrawTextW (hdc, text, -1, &rect,
++	     (DT_CENTER | DT_VCENTER | DT_SINGLELINE
++	      | (state & ODS_NOACCEL ? DT_HIDEPREFIX : 0)));
++  if (font)
++    {
++      SelectObject (hdc, old_font);
++      DeleteObject (font);
++    }
++}
++
++/* Windows draws a light line between the menu bar of HWND and the rest.
++   Draw a dark one over it.  */
++static void
++w32_draw_line_below_dark_menu_bar (HWND hwnd)
++{
++  RECT window, line;
++  HDC hdc;
++
++  if (GetClientRect (hwnd, &line) && GetWindowRect (hwnd, &window)
++      && (hdc = GetWindowDC (hwnd)))
++    {
++      MapWindowPoints (hwnd, NULL, (POINT *) &line, 2);
++      OffsetRect (&line, -window.left, -window.top);
++      line.bottom = line.top;
++      line.top--;
++      w32_fill_menu_rect (hdc, &line, DARK_MENU_BAR_COLOR);
++      ReleaseDC (hwnd, hdc);
++    }
++}
++
+ /* Applies the Windows system theme (light or dark) to the window
+    handle HWND.  */
+ static void
+@@ -2530,8 +2652,17 @@ w32_applytheme (HWND hwnd)
+ {
+   /* Whether a window has the dark theme, or had it.  */
+   static bool dark_theme_used;
++  static BOOL dark_menus;
+   BOOL dark = w32_darkmode && w32_follow_system_dark_mode;
+ 
++  if (set_preferred_app_mode_fn && dark != dark_menus)
++    {
++      /* Make the menus that open in windows of Emacs dark.  */
++      set_preferred_app_mode_fn (dark ? 2 : 0);
++      if (flush_menu_themes_fn)
++	flush_menu_themes_fn ();
++      dark_menus = dark;
++    }
+   if (dark)
+     dark_theme_used = true;
+   if (dark_theme_used)
+@@ -5573,7 +5704,28 @@ w32_wnd_proc (HWND hwnd, UINT msg, WPARAM wParam, LPARAM lParam)
+ 	 this message afterwards.  So this is a good time to reset our
+ 	 keyboard modifiers' state. */
+       reset_modifiers ();
+-      goto dflt;
++      FALLTHROUGH;
++    case WM_NCPAINT:
++      {
++	LRESULT result = (w32_unicode_gui ? DefWindowProcW
++			  : DefWindowProcA) (hwnd, msg, wParam, lParam);
++
++	if (w32_dark_menu_bar_p (hwnd))
++	  w32_draw_line_below_dark_menu_bar (hwnd);
++	return result;
++      }
++
++    case WM_UAHDRAWMENU:
++      if (!w32_dark_menu_bar_p (hwnd))
++	goto dflt;
++      w32_draw_dark_menu_bar (hwnd, ((struct uah_menu *) lParam)->hdc);
++      return 0;
++
++    case WM_UAHDRAWMENUITEM:
++      if (!w32_dark_menu_bar_p (hwnd))
++	goto dflt;
++      w32_draw_dark_menu_bar_item (hwnd, (struct uah_menu_item *) lParam);
++      return 0;
+ 
+     case WM_INITMENU:
+       button_state = 0;
+@@ -12477,6 +12629,8 @@ globals_of_w32fns (void)
+     get_proc_addr (user32_lib, "GetDpiForWindow");
+   get_system_metrics_for_dpi_fn = (GetSystemMetricsForDpi_Proc)
+     get_proc_addr (user32_lib, "GetSystemMetricsForDpi");
++  system_parameters_info_for_dpi_fn = (SystemParametersInfoForDpi_Proc)
++    get_proc_addr (user32_lib, "SystemParametersInfoForDpi");
+   adjust_window_rect_ex_for_dpi_fn = (AdjustWindowRectExForDpi_Proc)
+     get_proc_addr (user32_lib, "AdjustWindowRectExForDpi");
+ #ifndef CYGWIN
+@@ -12550,6 +12704,15 @@ globals_of_w32fns (void)
+       HMODULE uxtheme_lib = LoadLibrary("uxtheme.dll");
+       SetWindowTheme_fn = (SetWindowTheme_Proc)
+ 	get_proc_addr (uxtheme_lib, "SetWindowTheme");
++      /* These have only numbers.  The first one means something else
++	 before version 1903.  */
++      if (w32_build_number >= 18362)
++	{
++	  set_preferred_app_mode_fn = (SetPreferredAppMode_Proc)
++	    get_proc_addr (uxtheme_lib, MAKEINTRESOURCEA (135));
++	  flush_menu_themes_fn = (FlushMenuThemes_Proc)
++	    get_proc_addr (uxtheme_lib, MAKEINTRESOURCEA (136));
++	}
+ 
+       /* Check Windows Registry for system theme and set w32_darkmode.
+ 	 TODO: "Nice to have" would be to create a lisp setting (which
+@@ -12593,11 +12756,12 @@ value of the `inhibit-double-buffering' frame parameter.  */);
+   DEFVAR_BOOL ("w32-follow-system-dark-mode", w32_follow_system_dark_mode,
+ 	       doc: /* Whether to follow the system's Dark mode on MS-Windows.
+ If this is nil, Emacs on MS-Windows will not follow the system's Dark
+-mode as far as the appearance of text, tool bars, title bars and scroll
+-bars is concerned, it will always use the default Light mode instead.
+-Changing the value takes effect at once for the text and the tool bars,
+-but for title bars and scroll bars only in frames created after the
+-change.  */);
++mode as far as the appearance of text, menus, tool bars, title bars and
++scroll bars is concerned, it will always use the default Light mode
++instead.
++Changing the value takes effect at once for the text, the tool bars and
++the menu bars, but for the other parts only when you create another
++frame.  */);
+   w32_follow_system_dark_mode = true;
+ 
+   if (os_subtype == OS_SUBTYPE_NT)
+diff --git a/src/w32menu.c b/src/w32menu.c
+index 5a32802..a91c1a1 100644
+--- a/src/w32menu.c
++++ b/src/w32menu.c
+@@ -1538,8 +1538,10 @@ add_menu_item (HMENU menu, widget_value *wv, HMENU item)
+       else if (wv->title || wv->call_data == 0)
+ 	{
+ 	  /* Only use MF_OWNERDRAW if GetMenuItemInfo is usable, since
+-	     we can't deallocate the memory otherwise.  */
+-	  if (get_menu_item_info)
++	     we can't deallocate the memory otherwise.  Since Windows 10,
++	     a menu with such an item does not have the look of other
++	     menus, so it could not be dark.  */
++	  if (get_menu_item_info && w32_major_version < 10)
+ 	    {
+               out_string = (char *) local_alloc (strlen (wv->name) + 1);
+               strcpy (out_string, wv->name);
+@@ -1609,6 +1611,10 @@ add_menu_item (HMENU menu, widget_value *wv, HMENU item)
+ 		    out_string );
+     }
+ 
++  /* Make the title at the top bold, as with MF_OWNERDRAW.  */
++  if (return_value && fuFlags == MF_DISABLED && GetMenuItemCount (menu) == 1)
++    SetMenuDefaultItem (menu, 0, TRUE);
++
+   /* This must be done after the menu item is created.  */
+   if (!wv->title && wv->call_data != 0)
+     {
+diff --git a/test/misc/test-windows.el b/test/misc/test-windows.el
+index 511efab..01f5a02 100644
+--- a/test/misc/test-windows.el
++++ b/test/misc/test-windows.el
+@@ -1395,4 +1395,70 @@ are those of `toolkit-theme-set-functions'.  SCRIPT has the value of
+       (should (equal (mapcar #'cadr (cdr results))
+                      '((dark) nil (light)))))))
+ 
++(defun test-windows-write-menu-bar-color (output script)
++  "Write the colors of the menu bar in the dark and light modes to OUTPUT.
++They are those at its end, where it has no text, and at the line below.
++SCRIPT has the value of `test-windows-mode-script'."
++  (run-at-time 100 nil #'kill-emacs)
++  (tool-bar-mode -1)
++  (set-frame-size nil 60 10)
++  (let ((file (make-temp-file "picture" nil ".bmp"))
++        results)
++    (dolist (mode '("0" "1"))
++      (call-process "powershell" nil nil nil "-NoProfile"
++                    "-ExecutionPolicy" "Bypass" "-File" script
++                    (frame-parameter nil 'window-id) mode)
++      (let ((end (+ (float-time) 1)))
++        (while (< (float-time) end)
++          (read-event nil nil 0.1)
++          (redisplay)))
++      (w32-export-frame nil file 'bmp)
++      (pcase-let* ((`(,left ,top ,_ ,_) (frame-edges nil 'outer-edges))
++                   (`(,_ ,text ,right ,_) (frame-edges nil 'native-edges))
++                   (x (- right left 10)))
++        (push (test-windows-picture-colors
++               file (list (cons x (- text top 10)) (cons x (- text top 1))))
++              results)))
++    (delete-file file)
++    (write-region (prin1-to-string (nreverse results)) nil output)
++    (kill-emacs)))
++
++(defun test-windows-picture-colors (file points)
++  "Return the colors at POINTS in the BMP picture in FILE.
++Each point is a pair of numbers (X . Y), from the top left corner."
++  (with-temp-buffer
++    (set-buffer-multibyte nil)
++    (insert-file-contents-literally file)
++    (let* ((number (lambda (position)
++                     (logior (char-after position)
++                             (ash (char-after (+ position 1)) 8)
++                             (ash (char-after (+ position 2)) 16))))
++           (start (1+ (funcall number 11)))
++           (rows (funcall number 23))
++           (bytes (/ (logand (funcall number 29) 255) 8))
++           (row-size (* 4 (/ (+ (* (funcall number 19) bytes) 3) 4))))
++      (mapcar (lambda (point)
++                (format "#%06x"
++                        (funcall number
++                                 (+ start
++                                    (* (- rows 1 (cdr point)) row-size)
++                                    (* (car point) bytes)))))
++              points))))
++
++(ert-deftest test-windows-dark-menu-bar ()
++  "The menu bar and the line below it follow the mode of Windows."
++  ;; As above, the test changes the mode of the user.
++  (skip-unless (and (eq system-type 'windows-nt)
++                    (getenv "CI")
++                    (executable-find "powershell")
++                    (not (version-list-< (w32-version) '(10 0 18362)))
++                    ;; Wine does not draw menu bars with a theme.
++                    (not (executable-find "winecfg"))))
++  (pcase-let ((`(,dark ,light)
++               (test-windows-call-in-window
++                'test-windows-write-menu-bar-color
++                test-windows-mode-script)))
++    (should (equal dark '("#202020" "#202020")))
++    (should-not (member "#202020" light))))
++
+ ;;; test-windows.el ends here

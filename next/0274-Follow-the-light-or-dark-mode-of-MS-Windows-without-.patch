@@ -1,0 +1,518 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Brett Gilio <194427610+collide2954@users.noreply.github.com>
+Date: Fri, 1 Jan 2027 16:54:01 +0000
+Subject: [PATCH] Follow the light or dark mode of MS-Windows without a restart
+
+Only title bars and scroll bars followed the dark mode, and only in the
+mode at the start.  The functions in `toolkit-theme-set-functions' were
+never called, because their event went to a queue that Lisp does not
+read.
+
+* src/w32fns.c (w32_darkmode_supported): New variable.
+(w32_read_darkmode): New function.  Ignore the dark mode if a contrast
+theme is on.
+(w32_applytheme): Go back to the light theme too.  Do not post a message
+here.
+(w32_applytheme_to_child, w32_darkmode_changed): New functions.
+(w32_wnd_proc) <WM_SETTINGCHANGE>: Notice a change of the mode.
+(globals_of_w32fns): Set `toolkit-theme' at the start.
+(w32-follow-system-dark-mode): Doc fix.
+* lisp/w32-colors.el: New file.
+* lisp/loadup.el: Load it.
+* lisp/term/w32-win.el (window-system-initialization): Use the colors of
+the mode for the first frame.
+* lisp/tool-bar.el (tool-bar-make-keymap-1): Use the color of the text
+for icons with one color.
+* etc/images/close.xpm, etc/images/gud/pp.xpm:
+* etc/images/gud/print.xpm, etc/images/gud/pstar.xpm:
+* etc/images/sort-column-ascending.xpm:
+* etc/images/sort-row-ascending.xpm: Add a name for the color.
+* doc/emacs/msdos.texi (Windows Misc): Describe this.
+* test/misc/test-windows-resources/mode-changed.ps1: New file.
+* test/misc/test-windows.el (test-windows-mode-script)
+(test-windows-write-modes, test-windows-light-and-dark): New script,
+function and test.
+
+diff --git a/doc/emacs/msdos.texi b/doc/emacs/msdos.texi
+index e3467af..89bd565 100644
+--- a/doc/emacs/msdos.texi
++++ b/doc/emacs/msdos.texi
+@@ -1231,24 +1231,28 @@ The default is @code{t}, which fits well with the Windows default
+ click-to-focus policy.
+ @end ifnottex
+ 
+-  On Windows 10 (version 1809 and higher) and Windows 11, Emacs title
+-bars and scroll bars by default follow the system's Light or Dark
+-mode, similar to other programs such as Explorer and Command Prompt.
++  On Windows 10 (version 1809 and higher) and Windows 11, Emacs by
++default follows the system's Light or Dark mode with its text, tool
++bars, title bars and scroll bars, similar to other programs such as
++Explorer and Command Prompt.  The dark colors come from the theme
++@code{windows}, and any theme that you load takes precedence over it
++(@pxref{Custom Themes}).
+ To change the color mode, select @code{Personalization} from
+ @w{@code{Windows Settings}}, then @w{@code{Colors->Choose your color}}
+ (or @w{@code{Choose your default app mode}} or @w{@code{Choose your
+-mode}}); then restart Emacs.  On Windows 11, you can select separate
+-default modes for Windows and for applications.
++mode}}).  Emacs changes its colors at once.  On Windows 11, you can
++select separate default modes for Windows and for applications.
+ 
+ @vindex w32-follow-system-dark-mode
+   If you don't want Emacs to follow the system's Dark mode setting,
+ customize the variable @code{w32-follow-system-dark-mode} to a
+ @code{nil} value; then Emacs will use the default Light mode
+ regardless of system-wide settings.  Changing the value of this
+-variable affects only the Emacs frames created after the change, so
+-you should set its value in your init file (@pxref{Init File}), either
+-directly or via @kbd{M-x customize-variable}, which lets you save the
+-customized value, see @ref{Saving Customizations}.
++variable affects the title bars and scroll bars only in the Emacs frames
++created after the change, so you should set its value in your init file
++(@pxref{Init File}), either directly or via @kbd{M-x
++customize-variable}, which lets you save the customized value, see
++@ref{Saving Customizations}.
+ 
+ @findex w32-use-virtual-terminal
+ @cindex Windows Terminal, Windows Console, MS-Windows
+diff --git a/etc/images/close.xpm b/etc/images/close.xpm
+index 498843b..45f6d9a 100644
+--- a/etc/images/close.xpm
++++ b/etc/images/close.xpm
+@@ -2,7 +2,7 @@
+ static char * close_xpm[] = {
+ "24 24 2 1",
+ " 	c None",
+-".	c #000000",
++".	s foreground	c #000000",
+ "                        ",
+ "                        ",
+ "                        ",
+diff --git a/etc/images/gud/pp.xpm b/etc/images/gud/pp.xpm
+index 03c00d9..558a51a 100644
+--- a/etc/images/gud/pp.xpm
++++ b/etc/images/gud/pp.xpm
+@@ -2,7 +2,7 @@
+ static char * pp_xpm[] = {
+ "24 24 2 1",
+ " 	c None",
+-".	c #000000000000",
++".	s foreground	c #000000",
+ "                        ",
+ "                        ",
+ "                        ",
+diff --git a/etc/images/gud/print.xpm b/etc/images/gud/print.xpm
+index e1e7c62..b3627fc 100644
+--- a/etc/images/gud/print.xpm
++++ b/etc/images/gud/print.xpm
+@@ -2,7 +2,7 @@
+ static char * print_xpm[] = {
+ "24 24 2 1",
+ " 	c None",
+-".	c #000000000000",
++".	s foreground	c #000000",
+ "                        ",
+ "                        ",
+ "                        ",
+diff --git a/etc/images/gud/pstar.xpm b/etc/images/gud/pstar.xpm
+index b7203d3..fe2b26f 100644
+--- a/etc/images/gud/pstar.xpm
++++ b/etc/images/gud/pstar.xpm
+@@ -2,7 +2,7 @@
+ static char * pstar_xpm[] = {
+ "24 24 2 1",
+ " 	c None",
+-".	c #000000000000",
++".	s foreground	c #000000",
+ "                        ",
+ "                        ",
+ "                        ",
+diff --git a/etc/images/sort-column-ascending.xpm b/etc/images/sort-column-ascending.xpm
+index 76d7f93..5d57c9c 100644
+--- a/etc/images/sort-column-ascending.xpm
++++ b/etc/images/sort-column-ascending.xpm
+@@ -2,7 +2,7 @@
+ static char * stock_sort_column_ascending_xpm[] = {
+ "24 24 2 1",
+ " 	c None",
+-".	c #000000",
++".	s foreground	c #000000",
+ "                        ",
+ "                        ",
+ "    ...                 ",
+diff --git a/etc/images/sort-row-ascending.xpm b/etc/images/sort-row-ascending.xpm
+index 5200b97..b31f4b1 100644
+--- a/etc/images/sort-row-ascending.xpm
++++ b/etc/images/sort-row-ascending.xpm
+@@ -2,7 +2,7 @@
+ static char * stock_sort_row_ascending_xpm[] = {
+ "21 17 2 1",
+ " 	c None",
+-".	c #000000",
++".	s foreground	c #000000",
+ "                     ",
+ "                     ",
+ "                     ",
+diff --git a/lisp/loadup.el b/lisp/loadup.el
+index 8da1700..8add22d 100644
+--- a/lisp/loadup.el
++++ b/lisp/loadup.el
+@@ -313,6 +313,7 @@
+     (progn
+       (load "term/common-win")
+       (load "w32-vars")
++      (load "w32-colors")
+       (load "term/w32-win")
+       (load "disp-table")
+       (when (eq system-type 'windows-nt)
+diff --git a/lisp/term/w32-win.el b/lisp/term/w32-win.el
+index f2bcea6..f47987c 100644
+--- a/lisp/term/w32-win.el
++++ b/lisp/term/w32-win.el
+@@ -270,6 +270,8 @@ See the documentation of `create-fontset-from-fontset-spec' for the format.")
+ (declare-function x-parse-geometry "frame.c" (string))
+ (defvar x-command-line-resources)
+ 
++(declare-function w32-colors-set "w32-colors" (mode))
++
+ (cl-defmethod window-system-initialization (&context (window-system w32)
+                                             &optional _display)
+   "Initialize Emacs for W32 GUI frames."
+@@ -304,6 +306,9 @@ See the documentation of `create-fontset-from-fontset-spec' for the format.")
+   ;; Create fontset specified in X resources "Fontset-N" (N is 0, 1,...).
+   (create-fontset-from-x-resource)
+ 
++  ;; Use the light or dark colors of the system from the first frame on.
++  (w32-colors-set toolkit-theme)
++
+   ;; Apply a geometry resource to the initial frame.  Put it at the end
+   ;; of the alist, so that anything specified on the command line takes
+   ;; precedence.
+diff --git a/lisp/tool-bar.el b/lisp/tool-bar.el
+index d9b1f50..741a7b5 100644
+--- a/lisp/tool-bar.el
++++ b/lisp/tool-bar.el
+@@ -188,6 +188,12 @@ in which case the value of `tool-bar-map' is used instead."
+                                   (eval image-exp))))
+ 		  (unless (and image (image-mask-p image))
+ 		    (setq image (append image '(:mask heuristic))))
++                  ;; Icons with one color only use that of the text, which
++                  ;; has the name "foreground" in the file.
++                  (when (and image (eq initial-window-system 'w32))
++                    (let ((color (face-foreground 'tool-bar nil t)))
++                      (setq image (append image `(:color-symbols
++                                                  (("foreground" . ,color)))))))
+ 		  (setq bind (copy-sequence bind)
+ 			plist (nthcdr (if (consp (nth 4 bind)) 5 4)
+ 				      bind))
+diff --git a/lisp/w32-colors.el b/lisp/w32-colors.el
+new file mode 100644
+index 0000000..6a71798
+--- /dev/null
++++ b/lisp/w32-colors.el
+@@ -0,0 +1,69 @@
++;;; w32-colors.el --- Follow the light or dark mode of MS-Windows  -*- lexical-binding: t -*-
++
++;; Copyright (C) 2027 Brett Gilio
++
++;; This program is free software: you can redistribute it and/or modify
++;; it under the terms of the GNU General Public License as published by
++;; the Free Software Foundation, either version 3 of the License, or
++;; (at your option) any later version.
++
++;; This program is distributed in the hope that it will be useful,
++;; but WITHOUT ANY WARRANTY; without even the implied warranty of
++;; MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE.  See the
++;; GNU General Public License for more details.
++
++;; You should have received a copy of the GNU General Public License
++;; along with this program.  If not, see <https://www.gnu.org/licenses/>.
++
++;;; Commentary:
++
++;; In the dark mode of Windows, frames use the colors of the theme
++;; `windows'.  It is below each theme that you load, so another theme
++;; replaces them.  In the light mode, Emacs has its usual colors.
++
++;;; Code:
++
++(defvar w32-follow-system-dark-mode)    ; w32fns.c
++
++(deftheme windows "Dark colors, like those of the programs of Windows.")
++
++(custom-theme-set-faces
++ 'windows
++ '(default ((((type graphic)) :foreground "#ffffff" :background "#202020")))
++ ;; The blue of Windows at 30% over the background.
++ '(region ((((type graphic)) :extend t :background "#163a56")))
++ '(tool-bar ((((type w32))
++              :box (:line-width 1 :color "#2b2b2b")
++              :foreground "#ffffff" :background "#2b2b2b"))))
++
++(defun w32-colors--use (dark)
++  "Use the dark colors of Windows if DARK is non-nil, else the usual ones."
++  (unless (eq (and dark t) (and (custom-theme-enabled-p 'windows) t))
++    (if dark
++        ;; Below the themes that are already there.
++        (let ((themes custom-enabled-themes))
++          (enable-theme 'windows)
++          (mapc #'enable-theme (reverse themes)))
++      (disable-theme 'windows))
++    (tool-bar--flush-cache)
++    (dolist (frame (frame-list))
++      (when (display-graphic-p frame)
++        (frame-set-background-mode frame)))))
++
++(defun w32-colors-set (mode)
++  "Use the colors for MODE, which is `light' or `dark'.
++This is a function for `toolkit-theme-set-functions'."
++  (w32-colors--use (and (eq mode 'dark) w32-follow-system-dark-mode)))
++
++(defun w32-colors--follow (_symbol value operation _where)
++  "Change the colors when `w32-follow-system-dark-mode' gets a new VALUE.
++This is a function for `add-variable-watcher', as is OPERATION."
++  (when (eq operation 'set)
++    (w32-colors--use (and value (eq toolkit-theme 'dark)))))
++
++(add-hook 'toolkit-theme-set-functions #'w32-colors-set)
++(add-variable-watcher 'w32-follow-system-dark-mode #'w32-colors--follow)
++
++(provide 'w32-colors)
++
++;;; w32-colors.el ends here
+diff --git a/src/w32fns.c b/src/w32fns.c
+index 8b85dc2..dd2ede3 100644
+--- a/src/w32fns.c
++++ b/src/w32fns.c
+@@ -332,6 +332,9 @@ int w32_build_number;
+ /* If the OS is set to use dark mode.  */
+ static BOOL w32_darkmode = FALSE;
+ 
++/* Whether this version of Windows has a dark mode.  */
++static bool w32_darkmode_supported;
++
+ /* Distinguish between Windows NT and Windows 95.  */
+ int os_subtype;
+ 
+@@ -2493,17 +2496,50 @@ w32_init_class (HINSTANCE hinst)
+     }
+ }
+ 
++/* Return TRUE if the user chose dark mode for applications.  This can
++   run in the input thread, so it must not use the Lisp heap.  */
++static BOOL
++w32_read_darkmode (void)
++{
++  DWORD light, type, size = sizeof light;
++  HIGHCONTRAST contrast = { .cbSize = sizeof contrast };
++  HKEY key;
++  BOOL dark = FALSE;
++
++  /* A contrast theme has its own colors, also for title bars.  */
++  if (w32_darkmode_supported
++      && !(SystemParametersInfo (SPI_GETHIGHCONTRAST, sizeof contrast,
++				 &contrast, 0)
++	   && (contrast.dwFlags & HCF_HIGHCONTRASTON))
++      && RegOpenKeyEx (HKEY_CURRENT_USER, "Software\\Microsoft\\Windows"
++		       "\\CurrentVersion\\Themes\\Personalize",
++		       0, KEY_READ, &key) == ERROR_SUCCESS)
++    {
++      dark = (RegQueryValueEx (key, "AppsUseLightTheme", NULL, &type,
++			       (LPBYTE) &light, &size) == ERROR_SUCCESS
++	      && type == REG_DWORD && light == 0);
++      RegCloseKey (key);
++    }
++  return dark;
++}
++
+ /* Applies the Windows system theme (light or dark) to the window
+    handle HWND.  */
+ static void
+ w32_applytheme (HWND hwnd)
+ {
+-  if (w32_darkmode && w32_follow_system_dark_mode)
++  /* Whether a window has the dark theme, or had it.  */
++  static bool dark_theme_used;
++  BOOL dark = w32_darkmode && w32_follow_system_dark_mode;
++
++  if (dark)
++    dark_theme_used = true;
++  if (dark_theme_used)
+     {
+       /* Set window theme to that of a built-in Windows app (Explorer),
+ 	 because it has dark scroll bars and other UI elements.  */
+       if (SetWindowTheme_fn)
+-	SetWindowTheme_fn (hwnd, DARK_MODE_APP_NAME, NULL);
++	SetWindowTheme_fn (hwnd, dark ? DARK_MODE_APP_NAME : NULL, NULL);
+ 
+       /* Set the titlebar to system dark mode.  */
+       if (DwmSetWindowAttribute_fn)
+@@ -2513,12 +2549,38 @@ w32_applytheme (HWND hwnd)
+ 	  /* Windows 10 older than 2004.  */
+ 	  if (w32_build_number < 19041)
+ 	    attr = DWMWA_USE_IMMERSIVE_DARK_MODE_OLD;
+-	  DwmSetWindowAttribute_fn (hwnd, attr,
+-				    &w32_darkmode, sizeof (w32_darkmode));
++	  DwmSetWindowAttribute_fn (hwnd, attr, &dark, sizeof dark);
+ 	}
+     }
+-  WPARAM dark_mode_p = w32_darkmode ? 1 : 0;
+-  PostThreadMessage (dwMainThreadId, WM_EMACS_SET_TOOLKIT_THEME, dark_mode_p, 0);
++}
++
++static BOOL CALLBACK
++w32_applytheme_to_child (HWND hwnd, LPARAM arg)
++{
++  w32_applytheme (hwnd);
++  return TRUE;
++}
++
++/* The user may have switched between light and dark.  Windows sends a
++   message about that to each window HWND that has no parent.  */
++static void
++w32_darkmode_changed (HWND hwnd)
++{
++  BOOL dark = w32_read_darkmode ();
++
++  if (dark != w32_darkmode)
++    {
++      W32Msg wmsg = { 0 };
++
++      w32_darkmode = dark;
++      my_post_msg (&wmsg, hwnd, WM_EMACS_SET_TOOLKIT_THEME, dark, 0);
++    }
++  w32_applytheme (hwnd);
++  EnumChildWindows (hwnd, w32_applytheme_to_child, 0);
++  /* Draw the title bar again.  */
++  SetWindowPos (hwnd, NULL, 0, 0, 0, 0,
++		SWP_NOMOVE | SWP_NOSIZE | SWP_NOZORDER | SWP_NOACTIVATE
++		| SWP_FRAMECHANGED);
+ }
+ 
+ static HWND
+@@ -5752,6 +5814,9 @@ w32_wnd_proc (HWND hwnd, UINT msg, WPARAM wParam, LPARAM lParam)
+ 	 changed, so if Emacs is interested in some of them, it could
+ 	 update its internal values.  */
+       my_post_msg (&wmsg, hwnd, msg, wParam, lParam);
++      if (lParam && w32_unicode_gui
++	  && wcscmp ((wchar_t *) lParam, L"ImmersiveColorSet") == 0)
++	w32_darkmode_changed (hwnd);
+       goto dflt;
+ 
+     case WM_SETFOCUS:
+@@ -12492,13 +12557,11 @@ globals_of_w32fns (void)
+ 	 value here instead. This would allow the user to forcibly
+ 	 override the system theme (which is also user-configurable in
+ 	 Windows settings; see MS-Windows section in Emacs manual). */
+-      LPBYTE val =
+-	w32_get_resource ("Software\\Microsoft\\Windows\\CurrentVersion\\Themes\\Personalize",
+-			  "AppsUseLightTheme",
+-			  NULL);
+-      if (val && *val == 0)
+-	w32_darkmode = TRUE;
++      w32_darkmode_supported = true;
++      w32_darkmode = w32_read_darkmode ();
+     }
++  /* So that the first frame has the right colors from the start.  */
++  Vtoolkit_theme = w32_darkmode ? Qdark : Qlight;
+ 
+   except_code = 0;
+   except_addr = 0;
+@@ -12530,9 +12593,11 @@ value of the `inhibit-double-buffering' frame parameter.  */);
+   DEFVAR_BOOL ("w32-follow-system-dark-mode", w32_follow_system_dark_mode,
+ 	       doc: /* Whether to follow the system's Dark mode on MS-Windows.
+ If this is nil, Emacs on MS-Windows will not follow the system's Dark
+-mode as far as the appearance of title bars and scroll bars is
+-concerned, it will always use the default Light mode instead.
+-Changing the value takes effect only for frames created after the change.  */);
++mode as far as the appearance of text, tool bars, title bars and scroll
++bars is concerned, it will always use the default Light mode instead.
++Changing the value takes effect at once for the text and the tool bars,
++but for title bars and scroll bars only in frames created after the
++change.  */);
+   w32_follow_system_dark_mode = true;
+ 
+   if (os_subtype == OS_SUBTYPE_NT)
+diff --git a/test/misc/test-windows-resources/mode-changed.ps1 b/test/misc/test-windows-resources/mode-changed.ps1
+new file mode 100644
+index 0000000..0eada05
+--- /dev/null
++++ b/test/misc/test-windows-resources/mode-changed.ps1
+@@ -0,0 +1,11 @@
++# Use the light mode for programs if LIGHT is 1, or the dark mode if it is 0.  Then send the message that Windows sends after
++# this change, WM_SETTINGCHANGE, but only to the window with the number WINDOW.
++param([long]$Window, [int]$Light)
++$ErrorActionPreference = 'Stop'
++$key = 'HKCU:\Software\Microsoft\Windows\CurrentVersion\Themes\Personalize'
++if (-not (Test-Path $key)) { New-Item $key -Force | Out-Null }
++Set-ItemProperty $key AppsUseLightTheme $Light -Type DWord
++Add-Type -Namespace Test -Name User -MemberDefinition @'
++[DllImport("user32.dll", CharSet = CharSet.Unicode)] public static extern IntPtr SendMessage(IntPtr window, int message, IntPtr w, string l);
++'@
++[Test.User]::SendMessage([IntPtr]$Window, 0x1A, [IntPtr]::Zero, 'ImmersiveColorSet') | Out-Null
+diff --git a/test/misc/test-windows.el b/test/misc/test-windows.el
+index 27db11e..511efab 100644
+--- a/test/misc/test-windows.el
++++ b/test/misc/test-windows.el
+@@ -1338,4 +1338,61 @@ GDVgMBjAQoSaxtFAHPYGAAAQsAKh0pUdPwAAAABJRU5ErkJggg=="))
+     (should (equal face yellow))
+     (should-not (equal face white))))
+ 
++(defconst test-windows-mode-script (ert-resource-file "mode-changed.ps1")
++  "A script that chooses the light or dark mode, for one window.")
++
++(defun test-windows-write-modes (output script follow)
++  "Write to OUTPUT what a change between the light and dark modes does.
++This is a list of (THEME CALLS THEMES BACKGROUND BACKGROUND-MODE ICONS)
++in the light mode, in the dark mode, in the dark mode after the opposite
++value for `w32-follow-system-dark-mode', and in the light mode again.  CALLS
++are those of `toolkit-theme-set-functions'.  SCRIPT has the value of
++`test-windows-mode-script', and FOLLOW is the first value for
++`w32-follow-system-dark-mode'."
++  (run-at-time 100 nil #'kill-emacs)
++  (setq w32-follow-system-dark-mode follow)
++  (let (calls results)
++    (add-hook 'toolkit-theme-set-functions (lambda (mode) (push mode calls)))
++    (dolist (mode '(1 0 nil 1))
++      (setq calls nil)
++      (if (not mode)
++          (setq w32-follow-system-dark-mode (not follow))
++        (call-process "powershell" nil nil nil "-NoProfile"
++                      "-ExecutionPolicy" "Bypass" "-File" script
++                      (frame-parameter nil 'window-id)
++                      (number-to-string mode)))
++      (let ((end (+ (float-time) 1)))
++        (while (< (float-time) end)
++          (read-event nil nil 0.1)
++          (redisplay)))
++      (push (list toolkit-theme calls custom-enabled-themes
++                  (face-background 'default)
++                  (frame-parameter nil 'background-mode)
++                  (seq-some (lambda (item)
++                              (let ((image (plist-get (nthcdr 4 item) :image)))
++                                (cdar (image-property image :color-symbols))))
++                            (cdr (tool-bar-make-keymap))))
++            results))
++    (write-region (prin1-to-string (nreverse results)) nil output)
++    (kill-emacs)))
++
++(ert-deftest test-windows-light-and-dark ()
++  "Frames follow the mode of Windows, unless the user wants something else."
++  ;; The test changes the mode of the user, and it ends with the light one.
++  (skip-unless (and (eq system-type 'windows-nt)
++                    (getenv "CI")
++                    (executable-find "powershell")))
++  (let ((light '(nil "white" light "black"))
++        (dark '((windows) "#202020" dark "#ffffff")))
++    (should (equal (mapcar #'cddr (test-windows-call-in-window
++                                   'test-windows-write-modes
++                                   test-windows-mode-script nil))
++                   (list light light dark light)))
++    (let ((results (test-windows-call-in-window
++                    'test-windows-write-modes test-windows-mode-script t)))
++      (should (equal (mapcar #'cddr results) (list light dark light light)))
++      (should (equal (mapcar #'car results) '(light dark dark light)))
++      (should (equal (mapcar #'cadr (cdr results))
++                     '((dark) nil (light)))))))
++
+ ;;; test-windows.el ends here

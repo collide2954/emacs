@@ -42,3 +42,5 @@
 0271-Ask-Git-only-once-for-the-state-revision-and-branch-.patch
 0272-Use-the-emoji-and-symbol-fonts-that-come-with-MS-Win.patch
 0273-Draw-an-image-on-the-background-of-its-face-on-MS-Wi.patch
+0274-Follow-the-light-or-dark-mode-of-MS-Windows-without-.patch
+0275-Make-the-menus-follow-the-dark-mode-of-MS-Windows.patch
