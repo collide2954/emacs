@@ -9,10 +9,13 @@ on:
       plain:
         description: Only run the tests of Emacs without the patches, for a comparison
         type: boolean
+      compare:
+        description: Only measure the drawing with the zips of these runs, such as 53106704239 53114740028
+        type: string
 permissions:
   contents: read
 concurrency:
-  group: windows${{ inputs.plain && '-plain' || '' }}
+  group: windows${{ inputs.compare && '-compare' || inputs.plain && '-plain' || '' }}
   cancel-in-progress: true
 defaults:
   run:
@@ -24,6 +27,7 @@ env:
   WORK: /d/work
 jobs:
   test:
+    if: ${{ !inputs.compare }}
     runs-on: windows-2025
     timeout-minutes: 90
     env:
@@ -61,7 +65,7 @@ jobs:
             D:/work/source/test/**/*.log
           retention-days: 30
   zip:
-    if: ${{ !inputs.plain }}
+    if: ${{ !inputs.plain && !inputs.compare }}
     runs-on: windows-2025
     timeout-minutes: 240
     steps:
@@ -90,3 +94,19 @@ jobs:
           archive: false
           if-no-files-found: ignore
           retention-days: 30
+  compare:
+    if: ${{ inputs.compare }}
+    runs-on: windows-2025
+    timeout-minutes: 60
+    permissions:
+      contents: read
+      actions: read
+    steps:
+      - *lines
+      - *checkout
+      - name: Measure the zips in turns
+        shell: pwsh
+        env:
+          GH_TOKEN: ${{ github.token }}
+          RUNS: ${{ inputs.compare }}
+        run: ./windows/compare.ps1 $env:RUNS

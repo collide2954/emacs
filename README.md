@@ -85,6 +85,10 @@ zip for 30 days. The zip needs no installation: unpack it into any folder, and s
 Emacs itself fails some of its tests on Windows. To find out which, start the workflow by hand with the input `plain`. It
 then only runs the tests, without the patches, except for the one that lets Emacs find the library of tree-sitter.
 
+The computers of GitHub differ in speed, so the times of two runs cannot be compared. To find out if a patch makes drawing
+faster, start the workflow with the input `compare` and the numbers of two or more runs that have a zip. It then measures
+these zips in turns on one computer.
+
 | File in `windows` | Content |
 |:--|:--|
 | `build.sh` | Builds the zip in the UCRT64 shell of MSYS2 |
@@ -93,7 +97,8 @@ then only runs the tests, without the patches, except for the one that lets Emac
 | `tools` | The programs in the zip for commands that call them, such as `grep` |
 | `test.sh`, `known-failures` | The run of the tests, and those that GNU Emacs itself fails on Windows |
 | `check.ps1`, `check.el` | The check of the unpacked zip |
-| `speed.el` | The measurement of what is slow on Windows |
+| `speed.el`, `speed-window.el` | The measurement of what is slow on Windows, and its part that draws |
+| `compare.ps1` | The measurement of several zips on one computer |
 | `README.txt` | The readme in the zip |
 
 ## Add a patch
