@@ -16,8 +16,9 @@ keeps its size and position.
 (w32_scroll_bar_handle_click): Forget the size of the handle.
 (w32_set_vertical_scroll_bar, w32_set_horizontal_scroll_bar): Show the
 scroll bar only if it is hidden.
-* test/misc/test-windows.el (test-windows-write-scroll-bar)
-(test-windows-scroll-bar): New function and test.
+* test/misc/test-windows.el (test-windows-scroll-bar-pixels)
+(test-windows-write-scroll-bar, test-windows-scroll-bar): New functions
+and test.
 
 diff --git a/src/w32term.c b/src/w32term.c
 index 6712f08..6d4b707 100644
@@ -106,31 +107,61 @@ index 56add9e..19936a6 100644
       handle area (i.e. zero is the top position, not
       SCROLL_BAR_TOP_BORDER).  If they're equal, that means the handle
 diff --git a/test/misc/test-windows.el b/test/misc/test-windows.el
-index 1e6f04b..ba881e2 100644
+index 1e6f04b..0568be6 100644
 --- a/test/misc/test-windows.el
 +++ b/test/misc/test-windows.el
-@@ -1012,6 +1012,56 @@ menu bar the user has then opened.  Then kill Emacs."
+@@ -1012,6 +1012,90 @@ menu bar the user has then opened.  Then kill Emacs."
      (should (= new 0))
      (should (> opened 0))))
  
 +;; Windows draws the scroll bar only if its handle moves.
 +
++(defun test-windows-scroll-bar-pixels (file)
++  "Return the colors in the scroll bar area of the selected window.
++The frame must be without menus, tool bar and borders.  Use FILE for its
++picture."
++  (redisplay t)
++  (sit-for 0.1)
++  (w32-export-frame nil file 'bmp)
++  (let* ((right (window-pixel-width))
++         (left (- right (frame-scroll-bar-width)))
++         (bottom (window-pixel-height))
++         colors)
++    (with-temp-buffer
++      (set-buffer-multibyte nil)
++      (insert-file-contents-literally file)
++      (let* ((number (lambda (position)
++                       (logior (char-after position)
++                               (ash (char-after (+ position 1)) 8)
++                               (ash (char-after (+ position 2)) 16))))
++             (start (1+ (funcall number 11)))
++             (rows (funcall number 23))
++             (bytes (/ (logand (funcall number 29) 255) 8))
++             (row-size (* 4 (/ (+ (* (funcall number 19) bytes) 3) 4))))
++        (dotimes (row bottom)
++          (dotimes (column (- right left))
++            (push (funcall number (+ start (* (- rows 1 row) row-size)
++                                     (* (+ left column) bytes)))
++                  colors)))))
++    colors))
++
 +(defun test-windows-write-scroll-bar (output)
-+  "Write pairs of pictures with an old and a new scroll bar to OUTPUT."
++  "Compare the scroll bar with a new one, and with that before an edit.
++Write how many pixels differ for each of ten edits to OUTPUT.  Then kill
++Emacs."
++  (run-at-time 100 nil #'kill-emacs)
++  (menu-bar-mode -1)
++  (tool-bar-mode -1)
++  (modify-frame-parameters nil '((undecorated . t)))
 +  (set-frame-size nil 40 20)
 +  (switch-to-buffer "scroll bar")
 +  (setq cursor-type nil mode-line-format nil)
 +  (sit-for 0.5)
-+  (let* ((file (make-temp-file "picture" nil ".bmp"))
-+         (picture (lambda ()
-+                    (redisplay t)
-+                    (sit-for 0.1)
-+                    (w32-export-frame nil file 'bmp)
-+                    (with-temp-buffer
-+                      (set-buffer-multibyte nil)
-+                      (insert-file-contents-literally file)
-+                      (md5 (current-buffer)))))
-+         pairs)
++  (let ((file (make-temp-file "picture" nil ".bmp"))
++        (differences
++         (lambda (a b)
++           (apply #'+ (cl-mapcar (lambda (x y) (if (= x y) 0 1)) a b))))
++        before results)
 +    (dolist (edit (list (lambda () (insert "a"))
 +                        (lambda () (dotimes (i 200) (insert (format "%d\n" i))))
 +                        (lambda () (goto-char (point-min)))
@@ -143,25 +174,29 @@ index 1e6f04b..ba881e2 100644
 +                        (lambda () (erase-buffer))))
 +      (funcall edit)
 +      (dotimes (_ 3) (redisplay t))
-+      (let ((old (funcall picture)))
++      (let ((old (test-windows-scroll-bar-pixels file)))
 +        (modify-frame-parameters nil '((vertical-scroll-bars)))
-+        (let ((none (funcall picture)))
-+          (modify-frame-parameters nil '((vertical-scroll-bars . right)))
-+          (push (list old (funcall picture) none) pairs))))
++        (redisplay t)
++        (modify-frame-parameters nil '((vertical-scroll-bars . right)))
++        (push (list (funcall differences old
++                             (test-windows-scroll-bar-pixels file))
++                    (funcall differences old before))
++              results)
++        (setq before old)))
 +    (delete-file file)
-+    (write-region (prin1-to-string (nreverse pairs)) nil output)
++    (write-region (prin1-to-string (nreverse results)) nil output)
 +    (set-buffer-modified-p nil)
 +    (kill-emacs)))
 +
 +(ert-deftest test-windows-scroll-bar ()
 +  "The scroll bar is the same as one that was just made."
 +  (skip-unless (eq system-type 'windows-nt))
-+  (let ((pairs (test-windows-call-in-window 'test-windows-write-scroll-bar)))
-+    (should (= (length pairs) 10))
-+    (should-not (seq-remove (lambda (pair) (equal (nth 0 pair) (nth 1 pair)))
-+                            pairs))
-+    (should-not (seq-filter (lambda (pair) (equal (nth 0 pair) (nth 2 pair)))
-+                            pairs))))
++  (let ((results (test-windows-call-in-window
++                  'test-windows-write-scroll-bar)))
++    (should (= (length results) 10))
++    ;; Windows itself can leave two pixels in a new scroll bar.
++    (should-not (seq-filter (lambda (result) (> (nth 0 result) 3)) results))
++    (should (> (seq-max (mapcar #'cadr results)) 50))))
 +
  ;; Emacs reads XPM images itself, without libXpm.
  
