@@ -1,0 +1,120 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Brett Gilio <194427610+collide2954@users.noreply.github.com>
+Date: Fri, 1 Jan 2027 05:20:25 +0000
+Subject: [PATCH] Decode output that has bytes of zero on MS-Windows
+
+The commands for grep and for the files of a project ask for a byte of
+zero after each file name.  Emacs took such output for binary data, and
+showed bytes instead of each letter that is not ASCII.
+
+* lisp/w32-fns.el (w32-process-output): New coding system.
+(w32-set-default-process-coding-system): Use it for the output of
+programs.
+* doc/emacs/msdos.texi (Windows Processes): Describe it.
+* test/misc/test-windows.el (test-windows-call-raw): New function.
+(test-windows-output-with-zero-bytes): New test.
+
+diff --git a/doc/emacs/msdos.texi b/doc/emacs/msdos.texi
+index 6428e75..918ebff 100644
+--- a/doc/emacs/msdos.texi
++++ b/doc/emacs/msdos.texi
+@@ -862,6 +862,14 @@ character.  If the value is a character, Emacs uses that character to escape
+ any quote characters that appear; otherwise it chooses a suitable escape
+ character based on the type of the program.
+ 
++@cindex output of programs, decoding on MS-Windows
++  Emacs detects the coding system of the output of a program from its
++text (@pxref{Recognize Coding}).  Bytes of zero in the output do not
++count as a sign of binary data, unlike in files, because programs such
++as @command{grep} and @command{find} can write one after each file name.
++A Lisp program that reads binary data from a program must therefore bind
++@code{coding-system-for-read} to @code{binary}, as on other systems.
++
+ @cindex pseudo console, MS-Windows
+ @cindex ConPTY
+ @vindex w32-start-process-pseudo-console
+diff --git a/lisp/w32-fns.el b/lisp/w32-fns.el
+index a39e451..b69ab5f 100644
+--- a/lisp/w32-fns.el
++++ b/lisp/w32-fns.el
+@@ -171,18 +171,30 @@ letter such as `é' for two characters."
+ 
+ ;;;; Coding-systems, locales, etc.
+ 
++;; Programs such as grep and find can put a byte of zero after each file
++;; name.  With `undecided', Emacs would take all of that output for
++;; binary data and show bytes instead of letters.
++(define-coding-system 'w32-process-output
++  "Like `undecided', but a byte of zero does not mean binary data.
++Emacs uses this for the output of programs on MS-Windows."
++  :coding-type 'undecided
++  :mnemonic ?-
++  :charset-list '(ascii)
++  :inhibit-null-byte-detection t
++  :inhibit-iso-escape-detection 0)
++
+ ;; Override setting chosen at startup.
+ (defun w32-set-default-process-coding-system ()
+   ;; Most programs on Windows will accept Unix line endings on input
+   ;; (and some programs ported from Unix require it) but most will
+   ;; produce DOS line endings on output.
+   (setq default-process-coding-system
+-	'(undecided-dos . undecided-unix))
++	'(w32-process-output-dos . undecided-unix))
+   ;; Make cmdproxy default to using DOS line endings for input,
+   ;; because some Windows programs (including command.com) require it.
+   (add-to-list 'process-coding-system-alist
+ 	       '("[cC][mM][dD][pP][rR][oO][xX][yY]"
+-		 . (undecided-dos . undecided-dos)))
++		 . (w32-process-output-dos . undecided-dos)))
+   ;; plink needs DOS input when entering the password.
+   (add-to-list 'process-coding-system-alist
+ 	       '("[pP][lL][iI][nN][kK]"
+diff --git a/test/misc/test-windows.el b/test/misc/test-windows.el
+index d28fde8..a32b316 100644
+--- a/test/misc/test-windows.el
++++ b/test/misc/test-windows.el
+@@ -50,6 +50,13 @@
+     (should (eq 0 (apply #'call-process program nil t nil args)))
+     (string-trim (buffer-string))))
+ 
++(defun test-windows-call-raw (command)
++  "Return all that COMMAND, a list of a program and its arguments, prints."
++  (with-temp-buffer
++    (should (eq 0 (apply #'call-process (car command) nil t nil
++                         (cdr command))))
++    (buffer-string)))
++
+ (ert-deftest test-windows-code-page ()
+   "Emacs uses UTF-8 as its code page.
+ This needs Windows 10 1903 and the UCRT library, as in our build."
+@@ -585,6 +592,29 @@ Return its output."
+             (should-not (string-search "\e" (buffer-string)))))
+       (kill-buffer buffer))))
+ 
++(ert-deftest test-windows-output-with-zero-bytes ()
++  "Emacs decodes the output of programs that has bytes of zero."
++  (skip-unless (test-windows-utf-8-p))
++  (let* ((text "sub/\u00e9.txt\0001:\u041f\u0440\u0438\u0432\u0435\u0442\n")
++         (bytes (append (encode-coding-string text 'utf-8-dos) nil))
++         (command
++          (list (expand-file-name invocation-name invocation-directory)
++                "-Q" "--batch" "--eval"
++                (format "(progn (set-binary-mode 'stdout t)
++                                (let ((coding-system-for-write 'no-conversion))
++                                  (princ (apply #'unibyte-string '%S))))"
++                        bytes))))
++    (should (equal (test-windows-call-raw command) text))
++    (with-temp-buffer
++      (let ((process (make-process :name "test-windows" :command command
++                                   :buffer (current-buffer)
++                                   :connection-type 'pipe
++                                   :sentinel #'ignore)))
++        (while (or (process-live-p process)
++                   (accept-process-output process 0.1))
++          (accept-process-output process 0.05)))
++      (should (equal (buffer-string) text)))))
++
+ (ert-deftest test-windows-pipe-buffer ()
+   "A program can write 60000 bytes before Emacs reads them."
+   (skip-unless (eq system-type 'windows-nt))

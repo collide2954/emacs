@@ -1,0 +1,203 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Brett Gilio <194427610+collide2954@users.noreply.github.com>
+Date: Fri, 1 Jan 2027 05:20:25 +0000
+Subject: [PATCH] Adapt the tests of the patches to MS-Windows
+
+* test/lisp/dired-git-tests.el (dired-git-tests--odd-name): New
+constant.
+(dired-git-tests--with-repository, dired-git-states): Use it.
+* test/misc/test-personal-defaults.el (personal-defaults-bottom-window):
+Use the syntax of the shell.
+(personal-defaults--in-new-emacs, personal-defaults-dired-trash): Skip
+the test on MS-Windows.
+* test/misc/test-terminal.el (test-terminal-compiled-description):
+Likewise.
+* test/misc/test-windows.el (test-windows-names-in-environment): Do not
+depend on the code page of the console.
+(test-windows-write-frame-sizes, test-windows-monitor-scale): Show what
+the script prints.
+* test/misc/test-windows-resources/monitor-scale.ps1: Write the size
+also to the memory of the script.
+
+diff --git a/test/lisp/dired-git-tests.el b/test/lisp/dired-git-tests.el
+index 545cd0d..457968b 100644
+--- a/test/lisp/dired-git-tests.el
++++ b/test/lisp/dired-git-tests.el
+@@ -36,19 +36,24 @@
+   ;; Different texts, so that Git finds the right old name of a renamed file.
+   (write-region (or text (concat file "\n")) nil file nil 'silent))
+ 
++;; MS-Windows does not allow a backslash in the name of a file.
++(defconst dired-git-tests--odd-name
++  (if (eq system-type 'windows-nt) "a-b" "a\\b"))
++
+ (defmacro dired-git-tests--with-repository (&rest body)
+   "Run BODY in a new Git repository with files in each state."
+   (declare (indent 0) (debug t))
+   `(ert-with-temp-directory default-directory
+      (skip-unless (executable-find "git"))
+      (dired-git-tests--git "init" "--quiet" "--initial-branch=main")
+-     (dolist (file '("same" "edited" "old name" "a\\b" "äö" "in/deep/edited"
+-                     "quiet/same" "both"))
++     (dolist (file (list "same" "edited" "old name" dired-git-tests--odd-name
++                     "äö" "in/deep/edited" "quiet/same" "both"))
+        (dired-git-tests--write file))
+      (dired-git-tests--write ".gitignore" "*.o\nbuild/\n")
+      (dired-git-tests--git "add" ".")
+      (dired-git-tests--git "commit" "--quiet" "--message=1")
+-     (dolist (file '("edited" "a\\b" "äö" "in/deep/edited"))
++     (dolist (file (list "edited" dired-git-tests--odd-name "äö"
++                         "in/deep/edited"))
+        (dired-git-tests--write file "two\n"))
+      (dired-git-tests--git "mv" "old name" "new name")
+      (dired-git-tests--write "added")
+@@ -91,7 +96,8 @@
+   (dired-git-tests--with-repository
+     (should (equal (dired-git-tests--states default-directory)
+                    (sort (copy-sequence
+-                          '(("a\\b" . changed) ("added" . new) ("build" . ignored)
++                          `((,dired-git-tests--odd-name . changed)
++                            ("added" . new) ("build" . ignored)
+                             ("edited" . changed) ("fresh" . new) ("in" . changed)
+                             ("new name" . changed) ("unknown" . new)
+                             ("x.o" . ignored) ("äö" . changed))))))
+diff --git a/test/misc/test-personal-defaults.el b/test/misc/test-personal-defaults.el
+index b1c627f..83a72b8 100644
+--- a/test/misc/test-personal-defaults.el
++++ b/test/misc/test-personal-defaults.el
+@@ -82,7 +82,9 @@
+       (push (get-buffer-window "*Occur*") windows)
+       (describe-variable 'fill-column)
+       (push (get-buffer-window (help-buffer)) windows)
+-      (shell-command "echo one; echo two")
++      (shell-command (if (eq system-type 'windows-nt)
++                         "echo one& echo two"
++                       "echo one; echo two"))
+       (push (get-buffer-window "*Shell Command Output*") windows)
+       (should (window-live-p (car windows)))
+       (should (eq (window-parameter (car windows) 'window-side) 'bottom))
+@@ -222,6 +224,9 @@
+ (defun personal-defaults--in-new-emacs (form)
+   "Return the value of FORM in a new interactive Emacs without an init file.
+ The new Emacs runs in a terminal of its own."
++  ;; A text terminal of Emacs needs a pty.
++  (when (eq system-type 'windows-nt)
++    (ert-skip "Emacs for MS-Windows lacks a pty for this"))
+   (ert-with-temp-file result
+     (let* ((process-environment (cons "TERM=xterm" process-environment))
+            (process-connection-type 'pty)
+@@ -362,6 +367,8 @@ The new Emacs runs in a terminal of its own."
+ 
+ (ert-deftest personal-defaults-dired-trash ()
+   (should (eq (default-toplevel-value 'delete-by-moving-to-trash) t))
++  ;; The recycle bin of MS-Windows is not a folder that a test can read.
++  (skip-unless (not (eq system-type 'windows-nt)))
+   (ert-with-temp-directory home
+     (let* ((trash (expand-file-name "data/Trash/" home))
+            (file (expand-file-name "work/letter.txt" home))
+diff --git a/test/misc/test-terminal.el b/test/misc/test-terminal.el
+index 7bf098a..be8d181 100644
+--- a/test/misc/test-terminal.el
++++ b/test/misc/test-terminal.el
+@@ -551,7 +551,9 @@ says what the rest of the line looks like."
+ 
+ (ert-deftest test-terminal-compiled-description ()
+   "The compiled terminfo files belong to their source."
+-  (skip-unless (and (executable-find "tic") (executable-find "infocmp")))
++  ;; Term does not use these files on MS-Windows.
++  (skip-unless (and (not (eq system-type 'windows-nt))
++                    (executable-find "tic") (executable-find "infocmp")))
+   (let ((directory (make-temp-file "test-terminal" t)))
+     (unwind-protect
+         (progn
+diff --git a/test/misc/test-windows-resources/monitor-scale.ps1 b/test/misc/test-windows-resources/monitor-scale.ps1
+index 918f104..c3c87a1 100644
+--- a/test/misc/test-windows-resources/monitor-scale.ps1
++++ b/test/misc/test-windows-resources/monitor-scale.ps1
+@@ -16,6 +16,7 @@ public static class Scale {
+   [DllImport("user32.dll")] static extern IntPtr SendMessage(IntPtr window, int message, IntPtr w, IntPtr l);
+   [DllImport("kernel32.dll")] static extern IntPtr OpenProcess(int access, bool inherit, int process);
+   [DllImport("kernel32.dll")] static extern IntPtr VirtualAllocEx(IntPtr process, IntPtr address, IntPtr size, int type, int protect);
++  [DllImport("kernel32.dll")] static extern IntPtr VirtualAlloc(IntPtr address, IntPtr size, int type, int protect);
+   [DllImport("kernel32.dll")] static extern bool WriteProcessMemory(IntPtr process, IntPtr address, ref Rect rect, IntPtr size, IntPtr written);
+   public static void Change(long number, int from, int to) {
+     IntPtr window = new IntPtr(number), perMonitor = new IntPtr(-4), size = new IntPtr(16);
+@@ -33,6 +34,8 @@ public static class Scale {
+     IntPtr address = VirtualAllocEx(process, IntPtr.Zero, size, 0x1000, 4);
+     if (!WriteProcessMemory(process, address, ref rect, size, IntPtr.Zero))
+       throw new Exception("No access to the process of the window");
++    // Windows can read it from this process instead, so the same address must have it here too.
++    if (VirtualAlloc(address, size, 0x3000, 4) != IntPtr.Zero) Marshal.StructureToPtr(rect, address, false);
+     SendMessage(window, 0x02E0, new IntPtr(dpi << 16 | dpi), address);
+   }
+ }
+diff --git a/test/misc/test-windows.el b/test/misc/test-windows.el
+index a32b316..d1d60cb 100644
+--- a/test/misc/test-windows.el
++++ b/test/misc/test-windows.el
+@@ -88,11 +88,14 @@ This needs Windows 10 1903 and the UCRT library, as in our build."
+     (let ((process-environment
+            (cons (concat "TEST_WINDOWS=" name) process-environment)))
+       (should (equal (getenv "TEST_WINDOWS") name))
+-      (should (equal (test-windows-call
+-                      (expand-file-name invocation-name invocation-directory)
+-                      "-Q" "--batch" "--eval"
+-                      "(princ (getenv \"TEST_WINDOWS\"))")
+-                     name)))))
++      ;; A batch Emacs prints text in the code page of its console, and
++      ;; that can lack these letters, so this prints their numbers.
++      (should (equal (read (test-windows-call
++                            (expand-file-name invocation-name
++                                              invocation-directory)
++                            "-Q" "--batch" "--eval"
++                            "(prin1 (append (getenv \"TEST_WINDOWS\") nil))"))
++                     (append name nil))))))
+ 
+ (ert-deftest test-windows-names-on-the-command-line ()
+   "Emacs understands file names in any language on its command line."
+@@ -344,13 +347,15 @@ No such monitor is necessary: the script sends the message of Windows.")
+ (defun test-windows-write-frame-sizes (script output)
+   "Write the sizes of the selected frame to OUTPUT, and kill Emacs.
+ There are three: at the present scale, half as large again, and back.
++The last element is what SCRIPT prints, such as an error.
+ SCRIPT has the value of `test-windows-scale-script'."
+   ;; End also after an error.
+   (run-at-time 60 nil #'kill-emacs)
+-  (let (sizes)
++  (let ((messages (generate-new-buffer "messages"))
++        sizes)
+     (dolist (scales '(nil ("100" "150") ("150" "100")))
+       (when scales
+-        (apply #'call-process "powershell" nil nil nil "-NoProfile"
++        (apply #'call-process "powershell" nil messages nil "-NoProfile"
+                "-ExecutionPolicy" "Bypass" "-File" script
+                (frame-parameter nil 'window-id) scales))
+       ;; Unlike `sit-for', this handles the event of the new scale.
+@@ -361,7 +366,11 @@ SCRIPT has the value of `test-windows-scale-script'."
+       (push (list (frame-width) (frame-height) (frame-char-height)
+                   (frame-native-width) (window-scroll-bar-width))
+             sizes))
+-    (write-region (prin1-to-string (nreverse sizes)) nil output)
++    (write-region (prin1-to-string
++                   (append (nreverse sizes)
++                           (list (with-current-buffer messages
++                                   (buffer-string)))))
++                  nil output)
+     (kill-emacs)))
+ 
+ (ert-deftest test-windows-monitor-scale ()
+@@ -376,12 +385,12 @@ SCRIPT has the value of `test-windows-scale-script'."
+                     "--eval"
+                     (format "(test-windows-write-frame-sizes %S %S)"
+                             test-windows-scale-script output)))
+-    (pcase-let* ((`(,first ,larger ,last)
++    (pcase-let* ((`(,first ,larger ,last ,messages)
+                   (read (with-temp-buffer
+                           (insert-file-contents output)
+                           (buffer-string))))
+                  (ratios (cl-mapcar (lambda (a b) (/ b 1.0 a)) first larger)))
+-      (ert-info ((format "%S, %S, %S" first larger last))
++      (ert-info ((format "%S, %S, %S, %s" first larger last messages))
+         ;; Columns and lines
+         (should (< 0.9 (nth 0 ratios) 1.1))
+         (should (< 0.9 (nth 1 ratios) 1.1))

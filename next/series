@@ -20,3 +20,6 @@
 0249-Notice-changes-of-the-monitors-on-MS-Windows.patch
 0250-Give-programs-in-Term-a-terminal-on-MS-Windows.patch
 0251-Find-the-assembler-for-native-compilation-beside-Ema.patch
+0252-Read-the-output-of-programs-in-larger-parts-on-MS-Wi.patch
+0253-Decode-output-that-has-bytes-of-zero-on-MS-Windows.patch
+0254-Adapt-the-tests-of-the-patches-to-MS-Windows.patch

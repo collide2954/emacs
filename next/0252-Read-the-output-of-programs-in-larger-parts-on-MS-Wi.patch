@@ -1,0 +1,86 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Brett Gilio <194427610+collide2954@users.noreply.github.com>
+Date: Fri, 1 Jan 2027 05:20:24 +0000
+Subject: [PATCH] Read the output of programs in larger parts on MS-Windows
+
+The pipe to a program had the default size of Windows, 4 KB, so Emacs
+read long output in many small parts.  With 64 KB, as on GNU/Linux, it
+reads 10 MB from a process in 46 ms instead of 88 ms.
+
+* src/w32proc.c (syms_of_ntproc) <w32-pipe-buffer-size>: Change the
+default to 65536.
+* doc/emacs/msdos.texi (Windows Processes): Describe it.
+* test/misc/test-windows.el (test-windows-pipe-buffer): New test.
+
+diff --git a/doc/emacs/msdos.texi b/doc/emacs/msdos.texi
+index d629644..6428e75 100644
+--- a/doc/emacs/msdos.texi
++++ b/doc/emacs/msdos.texi
+@@ -877,11 +877,12 @@ contains the control sequences of a terminal, in UTF-8.
+ @vindex w32-pipe-buffer-size
+   The variable @code{w32-pipe-buffer-size} controls the size of the
+ buffer Emacs requests from the system when it creates pipes for
+-communications with subprocesses.  The default value is zero, which
+-lets the OS choose the size.  Any valid positive value will request a
+-buffer of that size in bytes.  This can be used to tailor
+-communications with subprocesses to programs that exhibit unusual
+-behavior with respect to buffering pipe I/O.
++communications with subprocesses.  The default value is 65536 bytes, as
++on GNU/Linux, so that Emacs reads long output in large parts.  The value
++zero lets the OS choose the size, which is usually 4096 bytes.  Any
++other valid positive value will request a buffer of that size in bytes.
++This can be used to tailor communications with subprocesses to programs
++that exhibit unusual behavior with respect to buffering pipe I/O.
+ 
+ @ifnottex
+ @vindex w32-pipe-read-delay
+diff --git a/src/w32proc.c b/src/w32proc.c
+index 6fa7401..8d65b81 100644
+--- a/src/w32proc.c
++++ b/src/w32proc.c
+@@ -5108,10 +5108,11 @@ A value of zero disables waiting entirely.  */);
+ 
+   DEFVAR_INT ("w32-pipe-buffer-size", w32_pipe_buffer_size,
+ 	      doc: /* Size of buffer for pipes created to communicate with subprocesses.
+-The size is in bytes, and must be non-negative.  The default is zero,
+-which lets the OS use its default size, usually 4KB (4096 bytes).
+-Any negative value means to use the default value of zero.  */);
+-  w32_pipe_buffer_size = 0;
++The size is in bytes, and must be non-negative.  The default is 65536,
++as on GNU/Linux.  Zero lets the OS use its default size, usually 4KB
++(4096 bytes), and then Emacs reads long output in many small parts.
++Any negative value means the same as zero.  */);
++  w32_pipe_buffer_size = 65536;
+ 
+   DEFVAR_LISP ("w32-downcase-file-names", Vw32_downcase_file_names,
+ 	       doc: /* Non-nil means convert all-upper case file names to lower case.
+diff --git a/test/misc/test-windows.el b/test/misc/test-windows.el
+index 2516e64..d28fde8 100644
+--- a/test/misc/test-windows.el
++++ b/test/misc/test-windows.el
+@@ -585,6 +585,25 @@ Return its output."
+             (should-not (string-search "\e" (buffer-string)))))
+       (kill-buffer buffer))))
+ 
++(ert-deftest test-windows-pipe-buffer ()
++  "A program can write 60000 bytes before Emacs reads them."
++  (skip-unless (eq system-type 'windows-nt))
++  (ert-with-temp-directory directory
++    (let ((default-directory directory)
++          (process nil))
++      (with-temp-file "text" (insert (make-string 60000 ?a)))
++      (unwind-protect
++          (progn
++            ;; With t as the filter, Emacs does not read the output.
++            (setq process (make-process
++                           :name "test-windows" :noquery t :filter t
++                           :connection-type 'pipe
++                           :command '("cmd" "/d" "/c"
++                                      "type text & echo 1 > written")))
++            (with-timeout (10 (error "The program waits for Emacs"))
++              (while (not (file-exists-p "written")) (sleep-for 0.05))))
++        (when process (delete-process process))))))
++
+ (provide 'test-windows)
+ 
+ ;;; test-windows.el ends here
