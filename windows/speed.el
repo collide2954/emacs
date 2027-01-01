@@ -114,9 +114,27 @@ CODE is a form, and its value is that number."
       (insert-file-contents file)
       (read (current-buffer)))))
 
+(defun speed-type-form (width height direct)
+  "Return a form that types 300 characters in a window of WIDTH by HEIGHT pixels.
+The text is one line, so the size of the window should not matter.
+DIRECT non-nil means to draw without the second buffer."
+  `(progn
+     (scroll-bar-mode -1)
+     (modify-frame-parameters nil '((inhibit-double-buffering . ,direct)))
+     (switch-to-buffer "one line")
+     (insert "one line\n")
+     (goto-char (point-min))
+     (set-frame-position nil 0 0)
+     (set-frame-size nil ,width ,height t)
+     (sit-for 1)
+     (benchmark-elapse
+       (dotimes (i 300)
+         (if (= (% i 2) 0) (insert "x") (delete-char -1))
+         (redisplay t)))))
+
 (pcase-dolist
     (`(,what ,code)
-     '(("scroll through 100 screens of Lisp"
+     `(("scroll through 100 screens of Lisp"
         (benchmark-elapse (dotimes (_ 100) (scroll-up) (redisplay t))))
        ("scroll 300 lines, one after the other"
         (benchmark-elapse (dotimes (_ 300) (scroll-up 1) (redisplay t))))
@@ -133,6 +151,9 @@ CODE is a form, and its value is that number."
                (redisplay t)
                (benchmark-elapse
                  (dotimes (_ 300) (insert "x") (redisplay t)))))
+       ("type 300 characters in one line, 600 x 400" ,(speed-type-form 600 400 nil))
+       ("type 300 characters in one line, 3700 x 2000" ,(speed-type-form 3700 2000 nil))
+       ("type 300 characters in one line, 3700 x 2000, direct" ,(speed-type-form 3700 2000 t))
        ("draw the window again 100 times"
         (benchmark-elapse (dotimes (_ 100) (redraw-display) (redisplay t))))))
   (princ (format "%9.1f  %s\n"
