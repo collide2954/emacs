@@ -1,0 +1,293 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Brett Gilio <194427610+collide2954@users.noreply.github.com>
+Date: Fri, 1 Jan 2027 09:24:38 +0000
+Subject: [PATCH] Remember the sizes of glyphs with DirectWrite on MS-Windows
+
+With DirectWrite, Emacs asked Windows for the size of each glyph each
+time that it laid out or drew a text, and twice for drawing.  The font
+already has a cache for the sizes, which only the older ways of drawing
+used.
+
+This also draws the last letters of a long line in a proportional font.
+The bitmap had the sum of the exact widths, but each glyph has a whole
+number of pixels.  GNU Emacs 31.2 corrects this as Bug#82148.
+
+* src/w32font.h (struct w32_metric_cache): New member dwrite.
+* src/w32font.c (w32font_text_extents): Keep the sizes from DirectWrite
+in the cache, and compute them again if w32-inhibit-dwrite has changed.
+* src/w32dwrite.c (w32_dwrite_draw): Take the sizes from there.  Free
+the memory if there is no bitmap.
+(IDWriteFontFaceVtbl) [!MINGW_W64]: Declare GetGlyphCount.
+* test/misc/test-windows.el (test-windows-write-glyphs)
+(test-windows-glyph-sizes, test-windows-picture-ink)
+(test-windows-write-long-lines, test-windows-long-line): New functions
+and tests.
+
+diff --git a/src/w32dwrite.c b/src/w32dwrite.c
+index 664a7fe..47f807e 100644
+--- a/src/w32dwrite.c
++++ b/src/w32dwrite.c
+@@ -220,7 +220,7 @@ typedef struct IDWriteFontFaceVtbl {
+   void (STDMETHODCALLTYPE *GetMetrics)
+     (IDWriteFontFace *This, DWRITE_FONT_METRICS *metrics);
+ 
+-  EMACS_DWRITE_UNUSED (GetGlyphCount);
++  UINT16 (STDMETHODCALLTYPE *GetGlyphCount) (IDWriteFontFace *This);
+   EMACS_DWRITE_UNUSED (GetDesignGlyphMetrics);
+ 
+   HRESULT (STDMETHODCALLTYPE *GetGlyphIndices)
+@@ -1142,12 +1142,32 @@ w32_dwrite_draw (HDC hdc, int x, int y, unsigned *glyphs, int len,
+   if (dwrite_font_face == NULL)
+     return false;
+ 
+-  struct font_metrics metrics;
+-  if (!text_extents_internal (dwrite_font_face, false, font_size, glyphs, len,
+-			      &metrics))
++  UINT16 *indices = SAFE_ALLOCA (len * sizeof (UINT16));
++  FLOAT *advances = SAFE_ALLOCA (len * sizeof (FLOAT));
++  UINT16 glyph_count
++    = dwrite_font_face->lpVtbl->GetGlyphCount (dwrite_font_face);
++  struct font_metrics metrics = { 0 };
++
++  for (int i = 0; i < len; i++)
+     {
+-      uniscribe_font->dwrite_skip_font = true;
+-      return false;
++      /* The font remembers the metrics of each glyph.  DirectWrite is slow
++	 to compute them.  */
++      struct font_metrics glyph_metrics;
++      if (glyphs[i] < glyph_count)
++	w32font_text_extents (font, glyphs + i, 1, &glyph_metrics);
++      if (glyphs[i] >= glyph_count || uniscribe_font->dwrite_skip_font)
++	{
++	  uniscribe_font->dwrite_skip_font = true;
++	  SAFE_FREE ();
++	  return false;
++	}
++      indices[i] = glyphs[i];
++      advances[i] = glyph_metrics.width;
++      metrics.width += glyph_metrics.width;
++      if (i == 0 || glyph_metrics.lbearing < metrics.lbearing)
++	metrics.lbearing = glyph_metrics.lbearing;
++      if (i == 0 || glyph_metrics.rbearing > metrics.rbearing)
++	metrics.rbearing = glyph_metrics.rbearing;
+     }
+ 
+   int left_margin = metrics.lbearing < 0 ? -metrics.lbearing : 0;
+@@ -1163,6 +1183,7 @@ w32_dwrite_draw (HDC hdc, int x, int y, unsigned *glyphs, int len,
+   if (bitmap_render_target == NULL)
+     {
+       direct_write_available = false;
++      SAFE_FREE ();
+       return false;
+     }
+ 
+@@ -1173,25 +1194,6 @@ w32_dwrite_draw (HDC hdc, int x, int y, unsigned *glyphs, int len,
+   /* Copy the background pixel to the render target bitmap.  */
+   BitBlt (text_dc, 0, 0, bitmap_width, bitmap_height, hdc, x - left_margin, y, SRCCOPY);
+ 
+-  UINT16 *indices = SAFE_ALLOCA (len * sizeof (UINT16));
+-
+-  for (int i = 0; i < len; i++)
+-    indices[i] = glyphs[i];
+-
+-  FLOAT *advances = SAFE_ALLOCA (len * sizeof (FLOAT));
+-
+-  for (int i = 0; i < len; i++)
+-    {
+-      if (!text_extents_internal (dwrite_font_face, false, font_size, glyphs + i, 1,
+-				  &metrics))
+-	{
+-	  uniscribe_font->dwrite_skip_font = true;
+-	  SAFE_FREE ();
+-	  return false;
+-	}
+-      advances[i] = metrics.width;
+-    }
+-
+   DWRITE_GLYPH_RUN glyph_run;
+   glyph_run.fontFace = dwrite_font_face;
+   glyph_run.fontEmSize = font_size;
+diff --git a/src/w32font.c b/src/w32font.c
+index b897515..4cdec59 100644
+--- a/src/w32font.c
++++ b/src/w32font.c
+@@ -445,10 +445,6 @@ w32font_text_extents (struct font *font, const unsigned *code,
+ 
+   memset (metrics, 0, sizeof (struct font_metrics));
+ 
+-  if (w32_use_direct_write (w32_font)
+-      && w32_dwrite_text_extents (font, code, nglyphs, metrics))
+-    return;
+-
+   for (i = 0, first = true; i < nglyphs; i++)
+     {
+       struct w32_metric_cache *char_metric;
+@@ -480,8 +476,28 @@ w32font_text_extents (struct font *font, const unsigned *code,
+ 
+       char_metric = w32_font->cached_metrics[block] + pos_in_block;
+ 
++      bool dwrite = w32_use_direct_write (w32_font);
++      if (char_metric->status != W32METRIC_NO_ATTEMPT
++	  && char_metric->dwrite != dwrite)
++	/* `w32-inhibit-dwrite' has changed, or DirectWrite has failed.  */
++	char_metric->status = W32METRIC_NO_ATTEMPT;
++
++      struct font_metrics glyph_metrics;
++      if (char_metric->status == W32METRIC_NO_ATTEMPT && dwrite
++	  && w32_dwrite_text_extents (font, code + i, 1, &glyph_metrics))
++	{
++	  char_metric->lbearing = glyph_metrics.lbearing;
++	  char_metric->rbearing = glyph_metrics.rbearing;
++	  char_metric->width = glyph_metrics.width;
++	  char_metric->ascent = glyph_metrics.ascent;
++	  char_metric->descent = glyph_metrics.descent;
++	  char_metric->status = W32METRIC_SUCCESS;
++	  char_metric->dwrite = true;
++	}
++
+       if (char_metric->status == W32METRIC_NO_ATTEMPT)
+ 	{
++	  char_metric->dwrite = dwrite;
+ 	  if (dc == NULL)
+ 	    {
+ 	      /* TODO: Frames can come and go, and their fonts
+diff --git a/src/w32font.h b/src/w32font.h
+index e125dbf..8a7096a 100644
+--- a/src/w32font.h
++++ b/src/w32font.h
+@@ -39,6 +39,8 @@ struct w32_metric_cache
+ {
+   short lbearing, rbearing, width, ascent, descent;
+   unsigned char status;
++  /* True if the font used DirectWrite when this was computed.  */
++  bool dwrite;
+ };
+ 
+ #define W32METRIC_NO_ATTEMPT 0
+diff --git a/test/misc/test-windows.el b/test/misc/test-windows.el
+index 429d406..7db40d7 100644
+--- a/test/misc/test-windows.el
++++ b/test/misc/test-windows.el
+@@ -824,4 +824,121 @@ SEED, COUNT and DIRECT are its arguments."
+     ;; Each element has the number of the picture, the edit and the strips.
+     (should-not (nreverse different))))
+ 
++;; A font remembers the size of each glyph.
++(defun test-windows-write-glyphs (output inhibit)
++  "Write the glyphs of some fonts to OUTPUT, and kill Emacs.
++There are four lists: with DirectWrite, the same again, without
++DirectWrite, and with it again.  INHIBIT non-nil means never to use it."
++  (run-at-time 60 nil #'kill-emacs)
++  (setq w32-inhibit-dwrite inhibit)
++  (let* ((text (concat (number-sequence ?! ?~) "äöüßéñØłž αβγ жщю ─│┌ …€"))
++         (fonts (delq nil
++                      (mapcar (lambda (family)
++                                (let ((font (find-font
++                                             (font-spec :family family))))
++                                  (and font (open-font font 17))))
++                              '("Consolas" "Arial" "Times New Roman"
++                                "Liberation Mono" "Liberation Sans"))))
++         (glyphs (lambda ()
++                   (mapcar (lambda (font)
++                             (font-get-glyphs font 0 (length text) text))
++                           fonts)))
++         (print-length nil)
++         (with (funcall glyphs))
++         (again (funcall glyphs))
++         (without (let ((w32-inhibit-dwrite t)) (funcall glyphs))))
++    (write-region (prin1-to-string
++                   (list with again without (funcall glyphs)))
++                  nil output)
++    (kill-emacs)))
++
++(ert-deftest test-windows-glyph-sizes ()
++  "The sizes of glyphs follow `w32-inhibit-dwrite', and stay the same."
++  (skip-unless (eq system-type 'windows-nt))
++  (pcase-let ((`(,with ,again ,without ,with-again)
++               (test-windows-call-in-window 'test-windows-write-glyphs nil)))
++    (should (car with))
++    (should (equal with again))
++    (should (equal with with-again))
++    (should (equal without (car (test-windows-call-in-window
++                                 'test-windows-write-glyphs t))))))
++
++;; GNU Emacs 31.1 does not draw the last letters (Bug#82148).
++(defun test-windows-picture-ink (left right height)
++  "Return how many pixels are not white between LEFT and RIGHT.
++The current buffer is a picture of a frame in the format BMP.  Look only
++at the first HEIGHT lines."
++  (let* ((number (lambda (position)
++                   (logior (char-after position)
++                           (ash (char-after (+ position 1)) 8)
++                           (ash (char-after (+ position 2)) 16))))
++         (start (1+ (funcall number 11)))
++         (rows (funcall number 23))
++         (bytes (/ (logand (funcall number 29) 255) 8))
++         (row-size (* 4 (/ (+ (* (funcall number 19) bytes) 3) 4)))
++         (ink 0))
++    (dotimes (row height)
++      (dotimes (column (- right left))
++        (unless (= (funcall number (+ start (* (- rows 1 row) row-size)
++                                      (* (+ left column) bytes)))
++                   #xffffff)
++          (setq ink (1+ ink)))))
++    ink))
++
++(defun test-windows-write-long-lines (output)
++  "Draw lines of 150 equal letters, and write how each looks to OUTPUT.
++The file gets a list with the font, the size, the letter and the pixels of
++the second and the last letter.  Then kill Emacs."
++  (run-at-time 100 nil #'kill-emacs)
++  (menu-bar-mode -1)
++  (tool-bar-mode -1)
++  (scroll-bar-mode -1)
++  (fringe-mode 0)
++  (modify-frame-parameters nil '((undecorated . t)))
++  (set-frame-size nil 1000 200 t)
++  (switch-to-buffer "long line")
++  (setq truncate-lines t cursor-type nil)
++  (sit-for 0.5)
++  (let ((file (make-temp-file "picture" nil ".bmp")) lines)
++    (dolist (family '("Arial" "Times New Roman" "Segoe UI" "Liberation Sans"))
++      (when (find-font (font-spec :family family))
++        (dolist (size '(11 13 14 15 17))
++          (dolist (letter '(?l ?r))
++            (erase-buffer)
++            (insert (propertize (make-string 150 letter) 'face
++                                `(:font ,(font-spec :family family
++                                                    :size size)))
++                    "\n")
++            (redisplay t)
++            (let ((x (lambda (position)
++                       (car (posn-x-y (posn-at-point position))))))
++              (when (and (posn-at-point 151) (< (funcall x 151) 1000))
++                (goto-char (point-min))
++                (w32-export-frame nil file 'bmp)
++                (let ((picture (generate-new-buffer "picture" t))
++                      (edges (mapcar x '(2 3 150 151)))
++                      (height (line-pixel-height)))
++                  (with-current-buffer picture
++                    (set-buffer-multibyte nil)
++                    (insert-file-contents-literally file)
++                    (push (list family size letter
++                                (test-windows-picture-ink
++                                 (nth 0 edges) (nth 1 edges) height)
++                                (test-windows-picture-ink
++                                 (nth 2 edges) (nth 3 edges) height))
++                          lines)
++                    (kill-buffer)))))))))
++    (delete-file file)
++    (write-region (prin1-to-string (nreverse lines)) nil output)
++    (kill-emacs)))
++
++(ert-deftest test-windows-long-line ()
++  "The last letters of a long line in a proportional font are there."
++  (skip-unless (eq system-type 'windows-nt))
++  (let ((lines (test-windows-call-in-window 'test-windows-write-long-lines)))
++    (should lines)
++    (should-not (seq-filter (lambda (line)
++                              (< (nth 4 line) (* 0.7 (nth 3 line))))
++                            lines))))
++
+ ;;; test-windows.el ends here

@@ -7,31 +7,39 @@ Emacs draws in a second buffer and then copies it to the window.  It
 copied all of it after each redisplay, which takes longer the larger the
 window is.  GDI can record where it draws, so copy only that part.
 
-* src/w32term.h (struct w32_output): New member 'paint_buffer_changes'.
-* src/w32xfns.c (get_frame_dc): Create it, and let GDI record where it
+* src/w32term.h (W32_MAX_CHANGES): New macro.
+(struct w32_output): New members 'paint_buffer_changes' and
+'paint_buffer_n_changes'.
+* src/w32xfns.c (get_frame_dc): Set them, and let GDI record where it
 draws.
 (release_frame_dc): Call 'w32_note_drawing'.
-* src/w32term.c (w32_note_drawing): New function.
+* src/w32term.c (w32_rect_area, w32_note_drawing): New functions.
 (w32_show_back_buffer): New argument 'whole'.  Without it, copy only the
 changes.
 (w32_frame_up_to_date, w32_buffer_flipping_unblocked_hook)
 (w32_flip_buffers_if_dirty): Adapt the calls.
 (w32_read_socket): Likewise.  Copy the whole buffer when Windows asks to
 paint the window.
-(w32_release_paint_buffer): Delete the region.
+(w32_release_paint_buffer): Forget the changes.
 (w32_draw_image_foreground): Record what GDI+ draws.
 * test/misc/test-windows.el (test-windows-write-pictures)
-(test-windows-pictures): New functions.
+(test-windows-call-in-window, test-windows-pictures): New functions.
 (test-windows-copy-only-changes): New test.
 
 diff --git a/src/w32term.c b/src/w32term.c
-index 023957d..598062a 100644
+index 023957d..cdb8463 100644
 --- a/src/w32term.c
 +++ b/src/w32term.c
-@@ -312,8 +312,39 @@ XGetGCValues (void *ignore, XGCValues *gc,
+@@ -312,8 +312,57 @@ XGetGCValues (void *ignore, XGCValues *gc,
  }
  #endif
  
++static long long
++w32_rect_area (const RECT *rect)
++{
++  return (long long) (rect->right - rect->left) * (rect->bottom - rect->top);
++}
++
 +/* Add the part of the back buffer of OUTPUT that was drawn since the last
 +   call to the changes that the window does not show yet.  Call this inside
 +   the critical section.  */
@@ -39,10 +47,11 @@ index 023957d..598062a 100644
 +void
 +w32_note_drawing (struct w32_output *output)
 +{
-+  RECT rect;
++  RECT rect, *best = NULL;
++  long long best_growth = 0;
 +  UINT bounds = GetBoundsRect (output->paint_dc, &rect, DCB_RESET) & DCB_SET;
 +
-+  if (bounds == DCB_RESET || !output->paint_buffer_changes)
++  if (bounds == DCB_RESET)
 +    return;
 +
 +  if (bounds != DCB_SET)
@@ -50,14 +59,25 @@ index 023957d..598062a 100644
 +    SetRect (&rect, 0, 0, output->paint_buffer_width,
 +	     output->paint_buffer_height);
 +
-+  HRGN region = CreateRectRgnIndirect (&rect);
-+  if (!region
-+      || CombineRgn (output->paint_buffer_changes,
-+		     output->paint_buffer_changes, region, RGN_OR) == ERROR)
-+    SetRectRgn (output->paint_buffer_changes, 0, 0,
-+		output->paint_buffer_width, output->paint_buffer_height);
-+  if (region)
-+    DeleteObject (region);
++  /* Find the change that grows least if it also covers RECT.  */
++  for (int i = 0; i < output->paint_buffer_n_changes; i++)
++    {
++      RECT *change = &output->paint_buffer_changes[i], both;
++      UnionRect (&both, change, &rect);
++      long long growth = w32_rect_area (&both) - w32_rect_area (change);
++      if (!best || growth < best_growth)
++	{
++	  best = change;
++	  best_growth = growth;
++	}
++    }
++
++  /* To copy a few more pixels takes less time than one more copy.  */
++  if (best && (best_growth <= w32_rect_area (&rect) + 10000
++	       || output->paint_buffer_n_changes == W32_MAX_CHANGES))
++    UnionRect (best, best, &rect);
++  else
++    output->paint_buffer_changes[output->paint_buffer_n_changes++] = rect;
 +}
 +
 +/* Show the back buffer of F in its window.  If WHOLE, copy all of it, and
@@ -69,40 +89,42 @@ index 023957d..598062a 100644
  {
    struct w32_output *output;
    HDC raw_dc;
-@@ -332,11 +363,18 @@ w32_show_back_buffer (struct frame *f)
+@@ -332,11 +381,23 @@ w32_show_back_buffer (struct frame *f)
        if (!raw_dc)
  	emacs_abort ();
  
+-      BitBlt (raw_dc, 0, 0, FRAME_PIXEL_WIDTH (f),
+-	      FRAME_PIXEL_HEIGHT (f),
+-	      output->paint_dc, 0, 0, SRCCOPY);
 +      w32_note_drawing (output);
-+      if (!whole)
-+	SelectClipRgn (raw_dc, output->paint_buffer_changes);
-       BitBlt (raw_dc, 0, 0, FRAME_PIXEL_WIDTH (f),
- 	      FRAME_PIXEL_HEIGHT (f),
- 	      output->paint_dc, 0, 0, SRCCOPY);
-+      SelectClipRgn (raw_dc, NULL);
++      if (whole)
++	{
++	  SetRect (&output->paint_buffer_changes[0], 0, 0,
++		   FRAME_PIXEL_WIDTH (f), FRAME_PIXEL_HEIGHT (f));
++	  output->paint_buffer_n_changes = 1;
++	}
++      for (int i = 0; i < output->paint_buffer_n_changes; i++)
++	{
++	  RECT *change = &output->paint_buffer_changes[i];
++	  BitBlt (raw_dc, change->left, change->top,
++		  change->right - change->left, change->bottom - change->top,
++		  output->paint_dc, change->left, change->top, SRCCOPY);
++	}
        ReleaseDC (output->window_desc, raw_dc);
  
-+      if (output->paint_buffer_changes)
-+	SetRectRgn (output->paint_buffer_changes, 0, 0, 0, 0);
-+
++      output->paint_buffer_n_changes = 0;
        output->paint_buffer_dirty = 0;
      }
  
-@@ -360,10 +398,13 @@ w32_release_paint_buffer (struct frame *f)
- 		 FRAME_OUTPUT_DATA (f)->paint_buffer_handle);
-       DeleteDC (FRAME_OUTPUT_DATA (f)->paint_dc);
-       DeleteObject (FRAME_OUTPUT_DATA (f)->paint_buffer);
-+      if (FRAME_OUTPUT_DATA (f)->paint_buffer_changes)
-+	DeleteObject (FRAME_OUTPUT_DATA (f)->paint_buffer_changes);
- 
+@@ -364,6 +425,7 @@ w32_release_paint_buffer (struct frame *f)
        FRAME_OUTPUT_DATA (f)->paint_buffer = NULL;
        FRAME_OUTPUT_DATA (f)->paint_dc = NULL;
        FRAME_OUTPUT_DATA (f)->paint_buffer_handle = NULL;
-+      FRAME_OUTPUT_DATA (f)->paint_buffer_changes = NULL;
++      FRAME_OUTPUT_DATA (f)->paint_buffer_n_changes = 0;
      }
    leave_crit ();
  }
-@@ -796,14 +837,14 @@ w32_frame_up_to_date (struct frame *f)
+@@ -796,14 +858,14 @@ w32_frame_up_to_date (struct frame *f)
  
    if (!buffer_flipping_blocked_p ()
        && FRAME_OUTPUT_DATA (f)->paint_buffer_dirty)
@@ -119,7 +141,7 @@ index 023957d..598062a 100644
  }
  
  /* Flip buffers on F if drawing has happened.  This function is not
-@@ -817,7 +858,7 @@ w32_flip_buffers_if_dirty (struct frame *f)
+@@ -817,7 +879,7 @@ w32_flip_buffers_if_dirty (struct frame *f)
        && FRAME_OUTPUT_DATA (f)->paint_buffer
        && FRAME_OUTPUT_DATA (f)->paint_buffer_dirty
        && !f->garbaged && !buffer_flipping_blocked_p ())
@@ -128,7 +150,7 @@ index 023957d..598062a 100644
  }
  
  /* Draw truncation mark bitmaps, continuation mark bitmaps, overlay
-@@ -2128,6 +2169,14 @@ w32_draw_image_foreground (struct glyph_string *s)
+@@ -2128,6 +2190,14 @@ w32_draw_image_foreground (struct glyph_string *s)
  						  UnitPixel,
  						  NULL, NULL, NULL);
  			  GdipDisposeImage (gp_bitmap);
@@ -143,7 +165,7 @@ index 023957d..598062a 100644
  			}
  		      DeleteObject (copy);
  		      GdipDeleteGraphics (graphics);
-@@ -5216,7 +5265,7 @@ w32_read_socket (struct terminal *terminal,
+@@ -5216,7 +5286,7 @@ w32_read_socket (struct terminal *terminal,
  		      w32_clear_under_internal_border (f);
  		    }
  		  else
@@ -152,7 +174,7 @@ index 023957d..598062a 100644
  		}
  	    }
  	  break;
-@@ -6393,7 +6442,7 @@ w32_read_socket (struct terminal *terminal,
+@@ -6393,7 +6463,7 @@ w32_read_socket (struct terminal *terminal,
        if (f && !w32_disable_double_buffering
  	  && FRAME_OUTPUT_DATA (f)->paint_buffer_dirty
  	  && !f->garbaged && !ignore_dirty_back_buffer)
@@ -162,20 +184,31 @@ index 023957d..598062a 100644
  
    /* If the focus was just given to an autoraising frame,
 diff --git a/src/w32term.h b/src/w32term.h
-index 50c50f5..a6fc82e 100644
+index 50c50f5..56add9e 100644
 --- a/src/w32term.h
 +++ b/src/w32term.h
-@@ -436,6 +436,9 @@ struct w32_output
+@@ -310,6 +310,9 @@ enum
+   FOCUS_EXPLICIT = 2
+ };
+ 
++/* How many changes of a back buffer are copied to the window one by one.  */
++#define W32_MAX_CHANGES 8
++
+ struct w32_output
+ {
+   /* Placeholder for things accessed through output_data.x.  */
+@@ -436,6 +439,10 @@ struct w32_output
    /* The object previously selected into `paint_dc'.  */
    HGDIOBJ paint_dc_object;
  
-+  /* The part of `paint_buffer' that the window does not show yet.  */
-+  HRGN paint_buffer_changes;
++  /* The parts of `paint_buffer' that the window does not show yet.  */
++  RECT paint_buffer_changes[W32_MAX_CHANGES];
++  int paint_buffer_n_changes;
 +
    /* The width and height of `paint_buffer'.  */
    int paint_buffer_width, paint_buffer_height;
  
-@@ -926,6 +929,7 @@ typedef char guichar_t;
+@@ -926,6 +933,7 @@ typedef char guichar_t;
  extern Lisp_Object w32_popup_dialog (struct frame *, Lisp_Object, Lisp_Object);
  extern void w32_arrow_cursor (void);
  extern void w32_release_paint_buffer (struct frame *);
@@ -184,24 +217,25 @@ index 50c50f5..a6fc82e 100644
  
  extern void syms_of_w32term (void);
 diff --git a/src/w32xfns.c b/src/w32xfns.c
-index df3d42c..7ac3b04 100644
+index df3d42c..94ddfa3 100644
 --- a/src/w32xfns.c
 +++ b/src/w32xfns.c
-@@ -229,6 +229,13 @@ get_frame_dc (struct frame *f)
+@@ -229,6 +229,14 @@ get_frame_dc (struct frame *f)
  		  output->paint_buffer_height = FRAME_PIXEL_HEIGHT (f);
  		  output->paint_buffer_dirty = 1;
  
 +		  /* The window shows nothing of the new buffer.  From
 +		     now on, GDI records where it draws in it.  */
-+		  output->paint_buffer_changes
-+		    = CreateRectRgn (0, 0, output->paint_buffer_width,
-+				     output->paint_buffer_height);
++		  SetRect (&output->paint_buffer_changes[0], 0, 0,
++			   output->paint_buffer_width,
++			   output->paint_buffer_height);
++		  output->paint_buffer_n_changes = 1;
 +		  SetBoundsRect (paint_dc, NULL, DCB_ENABLE | DCB_RESET);
 +
  		  SET_FRAME_GARBAGED (f);
  
  		  return paint_dc;
-@@ -253,7 +260,10 @@ release_frame_dc (struct frame *f, HDC hdc)
+@@ -253,7 +261,10 @@ release_frame_dc (struct frame *f, HDC hdc)
        ret = ReleaseDC (f->output_data.w32->window_desc, hdc);
      }
    else
@@ -214,10 +248,10 @@ index df3d42c..7ac3b04 100644
    leave_crit ();
  
 diff --git a/test/misc/test-windows.el b/test/misc/test-windows.el
-index ff76a83..7e13a00 100644
+index ff76a83..429d406 100644
 --- a/test/misc/test-windows.el
 +++ b/test/misc/test-windows.el
-@@ -718,4 +718,86 @@ Return its output."
+@@ -718,4 +718,110 @@ Return its output."
  
  (provide 'test-windows)
  
@@ -226,11 +260,16 @@ index ff76a83..7e13a00 100644
 +(defun test-windows-write-pictures (output seed count direct)
 +  "Do COUNT random edits, and write what the window shows after each to OUTPUT.
 +SEED is a string for the random numbers.  DIRECT non-nil means to draw in
-+the window itself.  The file gets a list of edits with the hash of each
-+picture.  Then kill Emacs."
++the window itself.  The file gets a list of edits, each with the hashes of
++20 strips of the picture, from the bottom to the top.  Then kill Emacs."
 +  (run-at-time 200 nil #'kill-emacs)
 +  (random seed)
-+  (modify-frame-parameters nil `((inhibit-double-buffering . ,direct)))
++  ;; Windows draws the title, the menu and the scroll bars, and the desktop
++  ;; shows through the borders.
++  (menu-bar-mode -1)
++  (scroll-bar-mode -1)
++  (modify-frame-parameters nil `((undecorated . t)
++                                 (inhibit-double-buffering . ,direct)))
 +  (let ((file (make-temp-file "picture" nil ".bmp"))
 +        (image (create-image
 +                (expand-file-name "images/splash.png" data-directory)
@@ -241,8 +280,8 @@ index ff76a83..7e13a00 100644
 +                         (random (max 1 (- (window-end) (window-start))))))))
 +        pictures)
 +    (blink-cursor-mode -1)
-+    ;; Windows draws the scroll bars itself.
-+    (scroll-bar-mode -1)
++    ;; The cursor should not depend on the focus.
++    (setq-default cursor-in-non-selected-windows 'box)
 +    (find-file (locate-library "simple.el"))
 +    (setq buffer-read-only nil)
 +    (column-number-mode 1)
@@ -274,33 +313,52 @@ index ff76a83..7e13a00 100644
 +                    (with-temp-buffer
 +                      (set-buffer-multibyte nil)
 +                      (insert-file-contents-literally file)
-+                      (md5 (current-buffer))))
++                      (let ((size (/ (buffer-size) 20.0)))
++                        (mapcar (lambda (strip)
++                                  (md5 (current-buffer)
++                                       (1+ (round (* strip size)))
++                                       (1+ (round (* (1+ strip) size)))))
++                                (number-sequence 0 19)))))
 +              pictures)))
 +    (delete-file file)
 +    (write-region (prin1-to-string (nreverse pictures)) nil output)
 +    (set-buffer-modified-p nil)
 +    (kill-emacs)))
 +
-+(defun test-windows-pictures (seed count direct)
-+  "Return what `test-windows-write-pictures' writes in another Emacs.
-+SEED, COUNT and DIRECT are its arguments."
++(defun test-windows-call-in-window (function &rest args)
++  "Call FUNCTION in another Emacs with a window, and return what it writes.
++Its arguments are the name of a file for the result, and ARGS."
 +  (ert-with-temp-file output
 +    (let ((w32-start-process-show-window t))
 +      (call-process (expand-file-name invocation-name invocation-directory)
-+                    nil nil nil "-Q" "-l"
-+                    (symbol-file #'test-windows-write-pictures 'defun)
-+                    "--eval"
-+                    (format "(test-windows-write-pictures %S %S %S %S)"
-+                            output seed count direct)))
++                    nil nil nil "-Q" "-l" (symbol-file function 'defun)
++                    "--eval" (prin1-to-string `(,function ,output ,@args))))
 +    (with-temp-buffer
 +      (insert-file-contents output)
 +      (read (current-buffer)))))
 +
++(defun test-windows-pictures (seed count direct)
++  "Return what `test-windows-write-pictures' writes in another Emacs.
++SEED, COUNT and DIRECT are its arguments."
++  (test-windows-call-in-window 'test-windows-write-pictures
++                               seed count direct))
++
 +(ert-deftest test-windows-copy-only-changes ()
 +  "The window shows all that Emacs draws, although it copies only the changes."
 +  (skip-unless (eq system-type 'windows-nt))
-+  (let ((pictures (test-windows-pictures "copy" 80 nil)))
-+    (should (= (length pictures) 80))
-+    (should (equal pictures (test-windows-pictures "copy" 80 t)))))
++  (let ((pictures (test-windows-pictures "copy" 80 nil))
++        (direct (test-windows-pictures "copy" 80 t))
++        different)
++    (should (= (length pictures) (length direct) 80))
++    (cl-mapc (lambda (a b)
++               (let ((strips (seq-remove
++                              (lambda (i) (equal (nth i (nth 2 a))
++                                                 (nth i (nth 2 b))))
++                              (number-sequence 0 19))))
++                 (when strips
++                   (push (list (car a) (cadr a) strips) different))))
++             pictures direct)
++    ;; Each element has the number of the picture, the edit and the strips.
++    (should-not (nreverse different))))
 +
  ;;; test-windows.el ends here
