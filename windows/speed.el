@@ -1,0 +1,96 @@
+;;; speed.el --- Measure what is slow on Windows  -*- lexical-binding: t; -*-
+
+;; Run it with the Emacs of the zip:
+;;   emacs.exe -Q --batch -l speed.el
+;; Each line has the shortest time of several runs, in milliseconds.
+
+(require 'cl-lib)
+(require 'dired)
+
+(defvar speed-folder (file-name-as-directory (make-temp-file "speed" t)))
+
+(defmacro speed (what runs &rest body)
+  "Run BODY RUNS times and print the shortest time with the text WHAT."
+  (declare (indent 2))
+  `(let ((best 1e9))
+     (dotimes (_ ,runs)
+       (garbage-collect)
+       (let ((start (float-time)))
+         ,@body
+         (setq best (min best (- (float-time) start)))))
+     (princ (format "%9.1f  %s\n" (* 1000 best) ,what))))
+
+(defun speed-process (&rest command)
+  "Run COMMAND, and return the size of its output and the number of parts."
+  (let* ((size 0) (parts 0)
+         (coding-system-for-read 'binary)
+         (process (make-process
+                   :name "speed" :command command :sentinel #'ignore
+                   :connection-type 'pipe
+                   :filter (lambda (_ string)
+                             (setq size (+ size (length string))
+                                   parts (1+ parts))))))
+    (while (process-live-p process) (accept-process-output process 1))
+    (while (accept-process-output process 0))
+    (list size parts)))
+
+(defun speed-program (name)
+  "Return the full name of the program NAME, or stop."
+  (or (executable-find name) (error "No program %s" name)))
+
+(princ (format "Emacs %s, %s, %s processors\n" emacs-version
+               (if (fboundp 'w32-version) (w32-version) system-configuration)
+               (num-processors)))
+
+;; Programs
+(let ((text (expand-file-name "text" speed-folder))
+      (cat (speed-program "cat")))
+  (with-temp-file text
+    (dotimes (i 200000) (insert (format "line %6d of a text with 50 characters each.....\n" i))))
+  (speed "start 20 programs from tools, one after the other" 3
+    (dotimes (_ 20) (call-process cat)))
+  (when (eq system-type 'windows-nt)
+    (speed "start 20 times cmd" 3 (dotimes (_ 20) (call-process "cmd" nil nil nil "/c" "exit"))))
+  (dolist (size (if (boundp 'w32-pipe-buffer-size) '(0 16384 65536 262144) '(0)))
+    (let ((w32-pipe-buffer-size size) result)
+      (speed (format "read 10 MB from a process, size of the pipe %d" size) 3
+        (setq result (speed-process cat text)))
+      (princ (format "           %d bytes in %d parts\n" (car result) (cadr result)))
+      (speed (format "read 10 MB with call-process, size of the pipe %d" size) 3
+        (with-temp-buffer (call-process cat text t)))))
+  (with-temp-buffer
+    (insert-file-contents-literally text)
+    (speed "send 10 MB through a program and back" 2
+      (let ((coding-system-for-read 'binary) (coding-system-for-write 'binary))
+        (call-process-region (point-min) (point-max) cat nil (generate-new-buffer "out" t))))))
+
+;; Files
+(let ((many (file-name-as-directory (expand-file-name "many" speed-folder))))
+  (make-directory many)
+  (speed "write 2000 small files" 1
+    (dotimes (i 2000) (write-region "text\n" nil (format "%sfile%04d.txt" many i) nil 'silent)))
+  (speed "names of 2000 files" 5 (directory-files many))
+  (dolist (attributes (if (boundp 'w32-get-true-file-attributes) '(local nil) '(local)))
+    (let ((w32-get-true-file-attributes attributes))
+      (speed (format "attributes of 2000 files, %S" attributes) 3
+        (directory-files-and-attributes many))
+      (speed (format "Dired with 2000 files, %S" attributes) 3
+        (kill-buffer (dired-noselect many)))))
+  (let ((files (directory-files many t "txt")))
+    (speed "ask 2000 times if a file exists" 3 (mapc #'file-exists-p files))
+    (speed "true names of 2000 files" 3 (mapc #'file-truename files))
+    (speed "visit and kill 200 files" 3
+      (dolist (file (take 200 files)) (kill-buffer (find-file-noselect file))))
+    (speed "change and save a file 50 times" 3
+      (with-current-buffer (find-file-noselect (car files))
+        (setq-local make-backup-files nil)
+        (dotimes (_ 50) (insert "x") (let ((inhibit-message t)) (save-buffer)))
+        (kill-buffer)))))
+
+;; Emacs itself
+(let ((emacs (expand-file-name invocation-name invocation-directory)))
+  (speed "start Emacs without a window" 5 (call-process emacs nil nil nil "-Q" "--batch"))
+  (speed "load the library Org" 2
+    (call-process emacs nil nil nil "-Q" "--batch" "-l" "org")))
+
+(delete-directory speed-folder t)

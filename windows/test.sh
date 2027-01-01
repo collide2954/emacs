@@ -7,7 +7,10 @@ here=$(cd "$(dirname "$0")" && pwd)
 cd "$1/test"
 HOME=$(mktemp -d)
 export HOME
-make -k -j"$(nproc)" check >"$1/check.log" 2>&1 || true
+# Some tests wait forever on Windows. Each file gets five minutes, and the log shows the file that runs.
+: >"$1/check.log"
+tail --pid=$$ -f "$1/check.log" | grep --line-buffered -E '^ +GEN .*\.log$|^make.*Error' &
+make -k -j"$(nproc)" check EMACS_TEST_TIMEOUT='-k 10 300' >"$1/check.log" 2>&1 || true
 grep -E '^(Files examined|Ran [0-9]+ tests)' "$1/check.log" | tail -n 2
 failed=$(find . -name '*.log' -exec grep -hE '^   FAILED +[^ ]+$' {} + | awk '{ print $2 }' | sort -u)
 # A file without a result crashed or ran out of time.

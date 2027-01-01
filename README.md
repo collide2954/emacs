@@ -78,8 +78,9 @@ While no folder `next` exists, the option changes nothing.
 ## Build for Windows
 
 Each push that changes a patch or the folder `windows` starts the workflow `Windows` on GitHub. It builds Emacs with
-`--next`, because the patches for Windows are still in that folder, runs the tests and keeps one zip for 30 days. The zip needs no installation: unpack it into any
-folder, and start `Emacs.exe`. With a folder `data` beside `bin`, Emacs keeps the settings there.
+`--next`, because the patches for Windows are still in that folder. It also runs the tests, measures the speed and keeps one
+zip for 30 days. The zip needs no installation: unpack it into any folder, and start `Emacs.exe`. With a folder `data` beside
+`bin`, Emacs keeps the settings there.
 
 | File in `windows` | Content |
 |:--|:--|
@@ -89,6 +90,7 @@ folder, and start `Emacs.exe`. With a folder `data` beside `bin`, Emacs keeps th
 | `tools` | The programs in the zip for commands that call them, such as `grep` |
 | `test.sh`, `known-failures` | The run of the tests, and those that GNU Emacs itself fails on Windows |
 | `check.ps1`, `check.el` | The check of the unpacked zip |
+| `speed.el` | The measurement of what is slow on Windows |
 | `README.txt` | The readme in the zip |
 
 ## Add a patch
