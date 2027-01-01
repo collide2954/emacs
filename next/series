@@ -35,3 +35,4 @@
 0264-Keep-the-default-fontset-in-the-dump-on-MS-Windows-t.patch
 0265-Do-not-look-for-a-missing-registry-key-thousands-of-.patch
 0266-Fill-in-the-menus-of-a-new-frame-only-when-they-open.patch
+0267-Read-XPM-images-without-libXpm-on-MS-Windows.patch

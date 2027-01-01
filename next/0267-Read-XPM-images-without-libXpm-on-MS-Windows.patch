@@ -1,0 +1,554 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Brett Gilio <194427610+collide2954@users.noreply.github.com>
+Date: Fri, 1 Jan 2027 11:32:13 +0000
+Subject: [PATCH] Read XPM images without libXpm on MS-Windows
+
+libXpm sets each pixel with several calls into the system, so the ten
+icons of the tool bar took most of the time of the first redisplay.
+Emacs already has a reader for XPM images on other systems.
+
+* src/image.c (HAVE_XPM) [HAVE_NTGUI]: Undefine.
+(xpm_load_image) [HAVE_NTGUI]: Collect the mask as an array of bits.
+(xpm_load_image): Accept "const" in the declaration of the image, as in
+etc/images/kitchen-sink.xpm.
+(w32_image_to_emacs_colors): New function.
+(image_to_emacs_colors) [HAVE_NTGUI]: Use it to read all pixels with one
+call.
+(w32_create_pixmap_from_bitmap_data): Do not allocate large images on
+the stack.
+* lisp/term/w32-nt.el (dynamic-library-alist): Remove libXpm.
+* doc/lispref/display.texi (Image Formats):
+* doc/lispref/os.texi (Dynamic Libraries):
+* nt/INSTALL:
+* nt/INSTALL.W64:
+* nt/README.W32: Emacs does not need libXpm.
+* test/misc/test-windows.el (test-windows-xpm, test-windows-write-xpm)
+(test-windows-xpm-images): New functions and test.
+
+diff --git a/doc/lispref/display.texi b/doc/lispref/display.texi
+index 5f3eb0c..5a6cad9 100644
+--- a/doc/lispref/display.texi
++++ b/doc/lispref/display.texi
+@@ -6040,7 +6040,8 @@ to modify the set of known names for these dynamic libraries.
+ 
+   Supported image formats (and the required support libraries) include
+ PBM and XBM (which do not depend on support libraries and are always
+-available), XPM (@code{libXpm}), GIF (@code{libgif} or
++available), XPM (@code{libXpm}, which Emacs does not need on
++MS-Windows), GIF (@code{libgif} or
+ @code{libungif}), JPEG (@code{libjpeg}), TIFF (@code{libtiff}), PNG
+ (@code{libpng}), SVG (@code{librsvg}), and WebP (@code{libwebp}).
+ 
+diff --git a/doc/lispref/os.texi b/doc/lispref/os.texi
+index c03b2fd..b06fcad 100644
+--- a/doc/lispref/os.texi
++++ b/doc/lispref/os.texi
+@@ -3847,8 +3847,7 @@ of setting this variable for supporting images on MS-Windows:
+ 
+ @example
+ (setq dynamic-library-alist
+-      '((xpm "libxpm.dll" "xpm4.dll" "libXpm-nox4.dll")
+-        (png "libpng12d.dll" "libpng12.dll" "libpng.dll"
++      '((png "libpng12d.dll" "libpng12.dll" "libpng.dll"
+              "libpng13d.dll" "libpng13.dll")
+         (jpeg "jpeg62.dll" "libjpeg.dll" "jpeg-62.dll"
+               "jpeg.dll")
+@@ -3860,9 +3859,9 @@ of setting this variable for supporting images on MS-Windows:
+         (gobject "libgobject-2.0-0.dll")))
+ @end example
+ 
+-Note that image types @code{pbm} and @code{xbm} do not need entries in
+-this variable because they do not depend on external libraries and are
+-always available in Emacs.
++Note that image types @code{pbm}, @code{xbm} and @code{xpm} do not need
++entries in this variable because they do not depend on external
++libraries on MS-Windows and are always available there.
+ 
+ Also note that this variable is not meant to be a generic facility for
+ accessing external libraries; only those already known by Emacs can
+diff --git a/lisp/term/w32-nt.el b/lisp/term/w32-nt.el
+index f10a797..8cbe0c1 100644
+--- a/lisp/term/w32-nt.el
++++ b/lisp/term/w32-nt.el
+@@ -45,7 +45,6 @@
+       (list
+        '(gdiplus "gdiplus.dll")
+        '(shlwapi "shlwapi.dll")
+-       '(xpm "libxpm.dll" "xpm4.dll" "libXpm-nox4.dll")
+        ;; Versions of libpng 1.4.x and later are incompatible with
+        ;; earlier versions.  Set up the list of libraries according to
+        ;; the version we were compiled against.  (If we were compiled
+diff --git a/nt/INSTALL b/nt/INSTALL
+index 887c138..76d6169 100644
+--- a/nt/INSTALL
++++ b/nt/INSTALL
+@@ -486,7 +486,7 @@ build should run on Windows 9X and newer systems).
+        Where do we find X Windows header files?                NONE
+        Where do we find X Windows libraries?                   NONE
+        Does Emacs use -lXaw3d?                                 no
+-       Does Emacs use -lXpm?                                   yes
++       Does Emacs use -lXpm?                                   no
+        Does Emacs use -ljpeg?                                  yes
+        Does Emacs use -ltiff?                                  yes
+        Does Emacs use a gif library?                           yes
+@@ -599,8 +599,8 @@ build should run on Windows 9X and newer systems).
+ 
+ * Optional image library support
+ 
+-  In addition to its "native" image formats (pbm and xbm), Emacs can
+-  handle other image types: xpm, tiff, gif, png, jpeg, webp and svg.
++  In addition to its "native" image formats (pbm, xbm and xpm), Emacs can
++  handle other image types: tiff, gif, png, jpeg, webp and svg.
+ 
+   To build Emacs with support for them, the corresponding headers must
+   be in the include path and libraries should be where the linker
+@@ -641,10 +641,8 @@ build should run on Windows 9X and newer systems).
+   is in the PATH or otherwise accessible and that the binaries are
+   compatible (for example, that they were built with the same compiler).
+ 
+-  To support XPM images (required for color tool-bar icons), you will
+-  need the libXpm library.  It is available from the ezwinports site,
+-  https://sourceforge.net/projects/ezwinports/files/ and from
+-  https://ftp.gnu.org/gnu/emacs/windows/.
++  Emacs supports XPM images (required for color tool-bar icons) without
++  a library on MS-Windows.  It does not use libXpm.
+ 
+   For PNG images, we recommend to use versions 1.4.x and later of
+   libpng, because previous versions had security issues.  You can find
+diff --git a/nt/INSTALL.W64 b/nt/INSTALL.W64
+index e56fb0b..85dcca1 100644
+--- a/nt/INSTALL.W64
++++ b/nt/INSTALL.W64
+@@ -45,7 +45,6 @@ packages (you can copy and paste it into the shell with Shift + Insert):
+ 
+   pacman -S --needed base-devel \
+   mingw-w64-x86_64-toolchain \
+-  mingw-w64-x86_64-xpm-nox \
+   mingw-w64-x86_64-gmp \
+   mingw-w64-x86_64-gnutls \
+   mingw-w64-x86_64-libtiff \
+@@ -69,7 +68,7 @@ library, zlib for decompressing text, HarfBuzz for use as the shaping
+ engine, libgccjit for native-compilation support, SQLite3 for
+ accessing SQL databases, and the tree-sitter library used by some
+ major modes.  Only the first four packages are required (base-devel,
+-toolchain, xpm-nox, GMP), and GnuTLS is highly recommended; the rest
++toolchain, GMP), and GnuTLS is highly recommended; the rest
+ are optional.  You can select only part of the libraries if you don't
+ need them all.
+ 
+diff --git a/nt/README.W32 b/nt/README.W32
+index 9a8297f..316c89d 100644
+--- a/nt/README.W32
++++ b/nt/README.W32
+@@ -157,11 +157,8 @@ See the end of the file for license conditions.
+   code for these dependencies is available as
+   emacs-26-deps-mingw-w64-src.zip.
+ 
+-  All distributions of Emacs have built in support for XBM and
+-  PPM/PGM/PBM images, and the libXpm library is bundled, providing XPM
+-  support (required for color toolbar icons and splash screen).
+-  Source for libXpm should be available from the same place from which
+-  you got this binary distribution.
++  All distributions of Emacs have built in support for XBM, XPM and
++  PPM/PGM/PBM images.
+ 
+ * Installing Emacs with an existing MSYS2 installation
+ 
+@@ -190,7 +187,6 @@ See the end of the file for license conditions.
+ 
+     base-devel
+     mingw-w64-x86_64-toolchain
+-    mingw-w64-x86_64-xpm-nox
+     mingw-w64-x86_64-gmp
+     mingw-w64-x86_64-gnutls
+     mingw-w64-x86_64-libtiff
+diff --git a/src/image.c b/src/image.c
+index 026b3e1..7def1b0 100644
+--- a/src/image.c
++++ b/src/image.c
+@@ -118,9 +118,15 @@ static unsigned long image_alloc_image_color (struct frame *, struct image *,
+ # include "w32.h"
+ #endif
+ 
++/* Emacs reads XPM images itself on MS-Windows, even if libXpm is
++   available, because libXpm sets each pixel with several calls into the
++   system.  */
++# undef HAVE_XPM
++
+ typedef struct w32_bitmap_record Bitmap_Record;
+ #define GET_PIXEL(ximg, x, y) GetPixel (ximg, x, y)
+ #define PUT_PIXEL XPutPixel
++static void XPutPixel (XImage *, int, int, COLORREF);
+ #define NO_PIXMAP 0
+ 
+ #define PIX_MASK_RETAIN	0
+@@ -4959,10 +4965,11 @@ w32_create_pixmap_from_bitmap_data (int width, int height, char *data)
+   int i, j, w1, w2;
+   unsigned char *bits, *p;
+   HBITMAP bmp;
++  USE_SAFE_ALLOCA;
+ 
+   w1 = (width + 7) / 8;         /* nb of 8bits elt in X bitmap */
+   w2 = ((width + 15) / 16) * 2; /* nb of 16bits elt in W32 bitmap */
+-  bits = alloca (height * w2);
++  bits = SAFE_ALLOCA (height * w2);
+   memset (bits, 0, height * w2);
+   for (i = 0; i < height; i++)
+     {
+@@ -4977,6 +4984,7 @@ w32_create_pixmap_from_bitmap_data (int width, int height, char *data)
+     }
+   bmp = CreateBitmap (width, height, 1, 1, (char *) bits);
+ 
++  SAFE_FREE ();
+   return bmp;
+ }
+ 
+@@ -5469,7 +5477,7 @@ xbm_load (struct frame *f, struct image *img)
+  ***********************************************************************/
+ 
+ #if defined (HAVE_XPM) || defined (HAVE_NS) || defined (HAVE_PGTK) \
+-  || defined (HAVE_ANDROID)
++  || defined (HAVE_ANDROID) || defined (HAVE_NTGUI)
+ 
+ static bool xpm_image_p (Lisp_Object object);
+ static bool xpm_load (struct frame *f, struct image *img);
+@@ -5500,7 +5508,7 @@ static bool xpm_load (struct frame *f, struct image *img);
+ #endif /* HAVE_XPM */
+ 
+ #if defined HAVE_XPM || defined USE_CAIRO || defined HAVE_NS	\
+-  || defined HAVE_HAIKU || defined HAVE_ANDROID
++  || defined HAVE_HAIKU || defined HAVE_ANDROID || defined HAVE_NTGUI
+ 
+ /* Indices of image specification fields in xpm_format, below.  */
+ 
+@@ -5521,7 +5529,7 @@ enum xpm_keyword_index
+ };
+ 
+ #if defined HAVE_XPM || defined HAVE_NS || defined HAVE_HAIKU	\
+-  || defined HAVE_PGTK || defined HAVE_ANDROID
++  || defined HAVE_PGTK || defined HAVE_ANDROID || defined HAVE_NTGUI
+ /* Vector of image_keyword structures describing the format
+    of valid XPM image specifications.  */
+ 
+@@ -5721,7 +5729,7 @@ xpm_free_colors (Display *dpy, Colormap cmap, Pixel *pixels, int npixels, void *
+ #endif /* ALLOC_XPM_COLORS */
+ 
+ 
+-#ifdef WINDOWSNT
++#if defined WINDOWSNT && defined HAVE_XPM
+ 
+ /* XPM library details.  */
+ 
+@@ -5759,10 +5767,10 @@ init_xpm_functions (void)
+ # define XpmFreeAttributes fn_XpmFreeAttributes
+ # define XpmReadFileToImage fn_XpmReadFileToImage
+ 
+-#endif /* WINDOWSNT */
++#endif /* WINDOWSNT && HAVE_XPM */
+ 
+ #if defined HAVE_XPM || defined HAVE_NS || defined HAVE_HAIKU	\
+-  || defined HAVE_PGTK || defined HAVE_ANDROID
++  || defined HAVE_PGTK || defined HAVE_ANDROID || defined HAVE_NTGUI
+ /* Value is true if COLOR_SYMBOLS is a valid color symbols list
+    for XPM images.  Such a list must consist of conses whose car and
+    cdr are strings.  */
+@@ -6174,10 +6182,11 @@ xpm_load (struct frame *f, struct image *img)
+   || (defined HAVE_NS && !defined HAVE_XPM)	\
+   || (defined HAVE_HAIKU && !defined HAVE_XPM)  \
+   || (defined HAVE_PGTK && !defined HAVE_XPM)	\
+-  || (defined HAVE_ANDROID && !defined HAVE_XPM)
++  || (defined HAVE_ANDROID && !defined HAVE_XPM) \
++  || defined HAVE_NTGUI
+ 
+ /* XPM support functions for NS, Haiku and Android where libxpm is not
+-   available, and for Cairo.  Only XPM version 3 (without any
++   available, and for Cairo and MS-Windows.  Only XPM version 3 (without any
+    extensions) is supported.  */
+ 
+ static void xpm_put_color_table_v (Lisp_Object, const char *,
+@@ -6394,7 +6403,14 @@ xpm_load_image (struct frame *f,
+ #if !defined (HAVE_NS)
+   bool have_mask = false;
+ #endif
+-  Emacs_Pix_Container ximg = NULL, mask_img = NULL;
++  Emacs_Pix_Container ximg = NULL;
++#ifdef HAVE_NTGUI
++  /* The bits of the mask, in the order of an XBM image.  */
++  char *mask_img = NULL;
++  int mask_row_width = 0;
++#else
++  Emacs_Pix_Container mask_img = NULL;
++#endif
+ 
+ #define match() \
+      LA1 = xpm_scan (&s, end, &beg, &len)
+@@ -6408,21 +6424,14 @@ xpm_load_image (struct frame *f,
+     }				\
+   while (0)
+ 
+-#define expect_ident(IDENT)					\
+-     if (LA1 == XPM_TK_IDENT \
+-         && strlen (IDENT) == len && memcmp (IDENT, beg, len) == 0)	\
+-       match ();						\
+-     else							\
+-       goto failure
+-
+   if (!(end - s >= 9 && memcmp (s, "/* XPM */", 9) == 0))
+     goto failure;
+   s += 9;
+   match ();
+-  expect_ident ("static");
+-  expect_ident ("char");
+-  expect ('*');
+-  expect (XPM_TK_IDENT);
++  /* Accept each declaration that programs write, such as
++     "static const char *const name[]".  */
++  while (LA1 == XPM_TK_IDENT || LA1 == '*')
++    match ();
+   expect ('[');
+   expect (']');
+   expect ('=');
+@@ -6449,7 +6458,7 @@ xpm_load_image (struct frame *f,
+     }
+ 
+   if (!image_create_x_image_and_pixmap (f, img, width, height, 0, &ximg, 0)
+-#ifndef HAVE_NS
++#if !defined HAVE_NS && !defined HAVE_NTGUI
+       || !image_create_x_image_and_pixmap (f, img, width, height, 1,
+ 					   &mask_img, 1)
+ #endif
+@@ -6459,6 +6468,11 @@ xpm_load_image (struct frame *f,
+       goto failure;
+     }
+ 
++#ifdef HAVE_NTGUI
++  mask_row_width = (width + CHAR_BIT - 1) / CHAR_BIT;
++  mask_img = xzalloc (mask_row_width * height);
++#endif
++
+   expect (',');
+ 
+   XSETFRAME (frame, f);
+@@ -6587,7 +6601,13 @@ xpm_load_image (struct frame *f,
+ 
+ 	  PUT_PIXEL (ximg, x, y,
+ 		     FIXNUMP (color_val) ? XFIXNUM (color_val) : frame_fg);
+-#ifndef HAVE_NS
++#ifdef HAVE_NTGUI
++	  if (EQ (color_val, Qt))
++	    have_mask = true;
++	  else
++	    mask_img[y * mask_row_width + x / CHAR_BIT]
++	      |= 1 << (x % CHAR_BIT);
++#elif !defined HAVE_NS
+ 	  PUT_PIXEL (mask_img, x, y,
+ 		     (!EQ (color_val, Qt) ? PIX_MASK_DRAW
+ 		      : (have_mask = true, PIX_MASK_RETAIN)));
+@@ -6603,12 +6623,20 @@ xpm_load_image (struct frame *f,
+   img->width = width;
+   img->height = height;
+ 
++#ifndef HAVE_NTGUI
+   /* Maybe fill in the background field while we have ximg handy. */
+   if (NILP (image_spec_value (img->spec, QCbackground, NULL)))
+     IMAGE_BACKGROUND (img, f, ximg);
++#endif
+ 
+   image_put_x_image (f, img, ximg, 0);
+-#ifndef HAVE_NS
++#ifdef HAVE_NTGUI
++  /* IMAGE_BACKGROUND and IMAGE_BACKGROUND_TRANSPARENT read the corners
++     from the bitmaps when they are first needed.  */
++  if (have_mask)
++    img->mask = w32_create_pixmap_from_bitmap_data (width, height, mask_img);
++  xfree (mask_img);
++#elif !defined HAVE_NS
+   if (have_mask)
+     {
+       /* Fill in the background_transparent field while we have the
+@@ -6630,15 +6658,18 @@ xpm_load_image (struct frame *f,
+   if (ximg)
+     {
+       image_destroy_x_image (ximg);
++#ifdef HAVE_NTGUI
++      xfree (mask_img);
++#else
+       if (mask_img)
+ 	image_destroy_x_image (mask_img);
++#endif
+       image_clear_image (f, img);
+     }
+   return 0;
+ 
+ #undef match
+ #undef expect
+-#undef expect_ident
+ }
+ 
+ static bool
+@@ -6981,6 +7012,42 @@ static int laplace_matrix[9] = {
+ #define COLOR_INTENSITY(R, G, B) ((2 * (R) + 3 * (G) + (B)) / 6)
+ 
+ 
++#ifdef HAVE_NTGUI
++
++/* Store the pixels of image IMG->pixmap on frame F in the `pixel'
++   members of COLORS.  One call copies them all, while GetPixel takes a
++   call into the system for each of them.  Value is false if that is not
++   possible.  */
++
++static bool
++w32_image_to_emacs_colors (struct frame *f, struct image *img,
++			   Emacs_Color *colors)
++{
++  ptrdiff_t count = (ptrdiff_t) img->width * img->height;
++  RGBQUAD *bits = xnmalloc (count, sizeof *bits);
++  BITMAPINFO info = { .bmiHeader = { .biSize = sizeof info.bmiHeader,
++				     .biWidth = img->width,
++				     /* The first row is at the top.  */
++				     .biHeight = -img->height,
++				     .biPlanes = 1,
++				     .biBitCount = 32,
++				     .biCompression = BI_RGB } };
++  HDC hdc = get_frame_dc (f);
++  bool success = (GetDIBits (hdc, img->pixmap, 0, img->height, bits, &info,
++			     DIB_RGB_COLORS)
++		  == img->height);
++  release_frame_dc (f, hdc);
++
++  if (success)
++    for (ptrdiff_t i = 0; i < count; i++)
++      colors[i].pixel = RGB (bits[i].rgbRed, bits[i].rgbGreen,
++			     bits[i].rgbBlue);
++  xfree (bits);
++  return success;
++}
++
++#endif /* HAVE_NTGUI */
++
+ /* On frame F, return an array of Emacs_Color structures describing image
+    IMG->pixmap.  Each Emacs_Color structure has its pixel color set.  RGB_P
+    means also fill the red/green/blue members of the Emacs_Color
+@@ -7004,6 +7071,15 @@ image_to_emacs_colors (struct frame *f, struct image *img, bool rgb_p)
+     memory_full (SIZE_MAX);
+   colors = xmalloc (nbytes);
+ 
++#ifdef HAVE_NTGUI
++  if (w32_image_to_emacs_colors (f, img, colors))
++    {
++      if (rgb_p)
++	FRAME_TERMINAL (f)->query_colors (f, colors, img->width * img->height);
++      return colors;
++    }
++#endif
++
+   /* Get the X image or create a memory device context for IMG. */
+   ximg = image_get_x_image_or_dc (f, img, 0, &prev);
+ 
+@@ -13022,9 +13098,12 @@ static struct image_type const image_types[] =
+    IMAGE_TYPE_INIT (init_jpeg_functions) },
+ #endif
+ #if defined HAVE_XPM || defined HAVE_NS || defined HAVE_HAIKU	\
+-  || defined HAVE_PGTK || defined HAVE_ANDROID
++  || defined HAVE_PGTK || defined HAVE_ANDROID || defined HAVE_NTGUI
+  { SYMBOL_INDEX (Qxpm), xpm_image_p, xpm_load, image_clear_image,
+-   IMAGE_TYPE_INIT (init_xpm_functions) },
++# ifndef HAVE_NTGUI
++   IMAGE_TYPE_INIT (init_xpm_functions)
++# endif
++ },
+ #endif
+ #if defined HAVE_WEBP
+  { SYMBOL_INDEX (Qwebp), webp_image_p, webp_load, image_clear_image,
+@@ -13190,7 +13269,7 @@ non-numeric, there is no explicit limit on the size of images.  */);
+ 
+ #if defined (HAVE_XPM) || defined (HAVE_NS) \
+   || defined (HAVE_HAIKU) || defined (HAVE_PGTK) \
+-  || defined (HAVE_ANDROID)
++  || defined (HAVE_ANDROID) || defined (HAVE_NTGUI)
+   DEFSYM (Qxpm, "xpm");
+   add_image_type (Qxpm);
+ #endif
+diff --git a/test/misc/test-windows.el b/test/misc/test-windows.el
+index 5025dc8..1e6f04b 100644
+--- a/test/misc/test-windows.el
++++ b/test/misc/test-windows.el
+@@ -1012,4 +1012,78 @@ menu bar the user has then opened.  Then kill Emacs."
+     (should (= new 0))
+     (should (> opened 0))))
+ 
++;; Emacs reads XPM images itself, without libXpm.
++
++(defun test-windows-xpm (width none blue &optional declaration)
++  "Return an XPM image, WIDTH pixels wide, with the colors NONE and BLUE.
++DECLARATION comes before the name of the array."
++  (concat "/* XPM */\n" (or declaration "static char *") " x[] = {\n"
++          "/* columns rows colors chars-per-pixel */\n"
++          (format "\"%d 9 2 1\",\n\". c %s\",\n\"b c %s\",\n"
++                  width none blue)
++          (mapconcat
++           (lambda (y)
++             (concat "\""
++                     (mapconcat (lambda (x)
++                                  (if (or (< x 3) (= x y) (= x (1- width)))
++                                      "b" "."))
++                                (number-sequence 0 (1- width)))
++                     "\""))
++           (number-sequence 0 8) ",\n")
++          "};\n"))
++
++(defun test-windows-write-xpm (output)
++  "Draw pairs of images that must look the same, and write them to OUTPUT."
++  (set-frame-size nil 40 10)
++  (switch-to-buffer "images")
++  (setq cursor-type nil)
++  (sit-for 0.5)
++  (let* ((file (make-temp-file "picture" nil ".bmp"))
++         (picture
++          (lambda (&optional data &rest properties)
++            (erase-buffer)
++            (when data
++              (insert (propertize "x" 'face '(:background "#FFFF00") 'display
++                                  `(image :type xpm :data ,data :scale 1
++                                          ,@properties))))
++            (redisplay t)
++            (w32-export-frame nil file 'bmp)
++            (with-temp-buffer
++              (set-buffer-multibyte nil)
++              (insert-file-contents-literally file)
++              (md5 (current-buffer)))))
++         pairs)
++    (funcall picture (test-windows-xpm 8 "None" "#0000FF"))
++    (push (list 'empty (funcall picture)) pairs)
++    (dolist (width '(7 8 20 24 33 40))
++      (push (list width
++                  (funcall picture (test-windows-xpm width "None" "#0000FF"))
++                  (funcall picture (test-windows-xpm width "#FFFF00" "blue")))
++            pairs))
++    (push (list 'declaration
++                (funcall picture (test-windows-xpm 24 "None" "blue"
++                                                   "static const char *const"))
++                (funcall picture (test-windows-xpm 24 "None" "blue")))
++          pairs)
++    (push (list 'disabled
++                (funcall picture (test-windows-xpm 24 "None" "blue")
++                         :conversion 'disabled)
++                (funcall picture (test-windows-xpm 24 "None" "#828282")))
++          pairs)
++    (delete-file file)
++    (write-region (prin1-to-string (nreverse pairs)) nil output)
++    (kill-emacs)))
++
++(ert-deftest test-windows-xpm-images ()
++  "XPM images have the right colors, transparent parts and disabled form."
++  (skip-unless (eq system-type 'windows-nt))
++  (should (image-type-available-p 'xpm))
++  (let* ((pairs (test-windows-call-in-window 'test-windows-write-xpm))
++         (empty (cadr (assq 'empty pairs))))
++    (should (= (length pairs) 9))
++    (should-not (seq-filter (lambda (pair)
++                              (or (equal (nth 1 pair) empty)
++                                  (not (equal (nth 1 pair) (nth 2 pair)))))
++                            (cdr pairs)))))
++
+ ;;; test-windows.el ends here
