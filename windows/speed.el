@@ -124,6 +124,15 @@ CODE is a form, and its value is that number."
         (progn (goto-char (point-min)) (forward-line 20) (end-of-line)
                (benchmark-elapse
                  (dotimes (_ 300) (insert "x") (redisplay t)))))
+       ("scroll 300 lines without a scroll bar"
+        (progn (scroll-bar-mode -1) (redisplay t)
+               (benchmark-elapse (dotimes (_ 300) (scroll-up 1) (redisplay t)))))
+       ("type 300 characters without a scroll bar"
+        (progn (scroll-bar-mode -1)
+               (goto-char (point-min)) (forward-line 20) (end-of-line)
+               (redisplay t)
+               (benchmark-elapse
+                 (dotimes (_ 300) (insert "x") (redisplay t)))))
        ("draw the window again 100 times"
         (benchmark-elapse (dotimes (_ 100) (redraw-display) (redisplay t))))))
   (princ (format "%9.1f  %s\n"
