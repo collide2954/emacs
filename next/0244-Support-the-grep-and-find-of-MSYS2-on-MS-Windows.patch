@@ -127,10 +127,18 @@ index a5ba32d..c8aafdd 100644
  	(setq command (grep-expand-template
  		       grep-template
 diff --git a/test/misc/test-windows.el b/test/misc/test-windows.el
-index d501e24..be0c1ad 100644
+index d501e24..0a164e5 100644
 --- a/test/misc/test-windows.el
 +++ b/test/misc/test-windows.el
-@@ -192,6 +192,72 @@ It must not use another directory or file instead."
+@@ -19,6 +19,7 @@
+ 
+ (require 'ert)
+ (require 'ert-x)
++(require 'grep)
+ 
+ (ert-deftest test-windows-image-libraries ()
+   "Emacs finds the library for each type of image that it was built for."
+@@ -192,6 +193,70 @@ It must not use another directory or file instead."
          (file-error (should (string-search "too long" (caddr err)))
                      (should (file-exists-p file)))))))
  
@@ -164,7 +172,6 @@ index d501e24..be0c1ad 100644
 +  "Emacs finds out what grep and find support, also those of MSYS2."
 +  (skip-unless (eq system-type 'windows-nt))
 +  (skip-unless (test-windows-gnu-find-p))
-+  (require 'grep)
 +  (test-windows-with-files-to-find
 +    (grep-compute-defaults)
 +    (should (eq grep-find-use-xargs 'exec-plus))
@@ -174,7 +181,6 @@ index d501e24..be0c1ad 100644
 +  "The command `rgrep' finds text in all files of a directory."
 +  (skip-unless (eq system-type 'windows-nt))
 +  (skip-unless (test-windows-gnu-find-p))
-+  (require 'grep)
 +  (test-windows-with-files-to-find
 +    (grep-compute-defaults)
 +    (save-window-excursion

@@ -134,10 +134,10 @@ index 1a4453c..a39e451 100644
  
  ;; Override setting chosen at startup.
 diff --git a/test/misc/test-windows.el b/test/misc/test-windows.el
-index be0c1ad..07bd7f3 100644
+index 0a164e5..37206ac 100644
 --- a/test/misc/test-windows.el
 +++ b/test/misc/test-windows.el
-@@ -247,6 +247,17 @@ It must not use another directory or file instead."
+@@ -246,6 +246,17 @@ It must not use another directory or file instead."
            (should (string-search "é needle" text))
            (should-not (string-search "three.txt" text)))))))
  
@@ -155,7 +155,7 @@ index be0c1ad..07bd7f3 100644
  (ert-deftest test-windows-project-files ()
    "Emacs can list the files of a project without version control."
    (skip-unless (eq system-type 'windows-nt))
-@@ -258,6 +269,50 @@ It must not use another directory or file instead."
+@@ -257,6 +268,50 @@ It must not use another directory or file instead."
                                    default-directory nil)))
                     '("one.txt" "sub/three.txt" "sub/two é.txt")))))
  

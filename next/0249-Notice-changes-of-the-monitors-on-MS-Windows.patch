@@ -1,0 +1,122 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Brett Gilio <194427610+collide2954@users.noreply.github.com>
+Date: Fri, 1 Jan 2027 03:24:36 +0000
+Subject: [PATCH] Notice changes of the monitors on MS-Windows
+
+`display-monitors-changed-functions' never ran there.
+
+* src/w32fns.c (w32_wnd_proc): Pass WM_DISPLAYCHANGE to the Lisp thread.
+* src/w32term.c (w32_read_socket): Don't end full screen then.
+* test/misc/test-windows.el (test-windows-monitors-changed): New test.
+* test/misc/test-windows-resources/monitors-changed.ps1: New file.
+
+diff --git a/src/w32fns.c b/src/w32fns.c
+index ee586b3..d5a1219 100644
+--- a/src/w32fns.c
++++ b/src/w32fns.c
+@@ -5738,6 +5738,10 @@ w32_wnd_proc (HWND hwnd, UINT msg, WPARAM wParam, LPARAM lParam)
+ 	}
+       return 0;
+ 
++    case WM_DISPLAYCHANGE:
++      my_post_msg (&wmsg, hwnd, msg, wParam, lParam);
++      goto dflt;
++
+     case WM_DPICHANGED_AFTERPARENT:
+       /* This is a child frame.  Windows suggests no size for it.  */
+       my_post_msg (&wmsg, hwnd, WM_DPICHANGED, w32_window_dpi (hwnd), 0);
+diff --git a/src/w32term.c b/src/w32term.c
+index 5fd58d3..023957d 100644
+--- a/src/w32term.c
++++ b/src/w32term.c
+@@ -6058,13 +6058,9 @@ w32_read_socket (struct terminal *terminal,
+ 
+ 	      dpyinfo->n_cbits = msg.msg.wParam;
+ 	      /* The new display could have a different resolution, in
+-		 which case we must reconsider what fullscreen means.
+-		 The following code is untested yet.  */
++		 which case we must reconsider what fullscreen means.  */
+ 	      if (!NILP (fullscreen))
+-		{
+-		  gui_set_fullscreen (f, fullscreen, fullscreen);
+-		  w32fullscreen_hook (f);
+-		}
++		gui_set_fullscreen (f, fullscreen, fullscreen);
+ 
+ 	      DebPrint (("display change: %d %d\n",
+ 			 (short) LOWORD (msg.msg.lParam),
+diff --git a/test/misc/test-windows-resources/monitors-changed.ps1 b/test/misc/test-windows-resources/monitors-changed.ps1
+new file mode 100644
+index 0000000..623710b
+--- /dev/null
++++ b/test/misc/test-windows-resources/monitors-changed.ps1
+@@ -0,0 +1,8 @@
++# Send the message that Windows sends after a change of the monitors, WM_DISPLAYCHANGE, to the window with the number WINDOW.
++param([long]$Window)
++$ErrorActionPreference = 'Stop'
++Add-Type -Namespace Test -Name User -MemberDefinition @'
++[DllImport("user32.dll")] public static extern IntPtr SendMessage(IntPtr window, int message, IntPtr w, IntPtr l);
++'@
++# 32 bits for each pixel, and 1920 by 1080 pixels
++[Test.User]::SendMessage([IntPtr]$Window, 0x7E, [IntPtr]32, [IntPtr](1080 * 65536 + 1920)) | Out-Null
+diff --git a/test/misc/test-windows.el b/test/misc/test-windows.el
+index 520f14c..e6a355c 100644
+--- a/test/misc/test-windows.el
++++ b/test/misc/test-windows.el
+@@ -383,6 +383,56 @@ SCRIPT has the value of `test-windows-scale-script'."
+         (should (< 1.35 (nth 4 ratios) 1.65))
+         (should (equal (take 3 first) (take 3 last)))))))
+ 
++;; Programs can react to a monitor that the user plugs in.
++(defconst test-windows-monitors-script
++  (ert-resource-file "monitors-changed.ps1")
++  "A script that sends the message of Windows for a change of the monitors.")
++
++(defun test-windows-write-monitor-changes (script output)
++  "Write to OUTPUT what a change of the monitors does.
++This is a list of the calls of `display-monitors-changed-functions', and
++the widths of a frame: normal, in full screen, and after the change.
++SCRIPT has the value of `test-windows-monitors-script'."
++  (run-at-time 60 nil #'kill-emacs)
++  (let (calls widths)
++    (add-hook 'display-monitors-changed-functions
++              (lambda (terminal) (push (terminal-live-p terminal) calls)))
++    (dolist (step '(normal fullscreen change))
++      (pcase step
++        ('fullscreen (set-frame-parameter nil 'fullscreen 'fullboth))
++        ('change
++         (call-process "powershell" nil nil nil "-NoProfile"
++                       "-ExecutionPolicy" "Bypass" "-File" script
++                       (frame-parameter nil 'window-id))))
++      (let ((end (+ (float-time) 1)))
++        (while (< (float-time) end)
++          (read-event nil nil 0.1)
++          (redisplay)))
++      (push (frame-outer-width) widths))
++    (write-region (prin1-to-string (cons calls (nreverse widths)))
++                  nil output)
++    (kill-emacs)))
++
++(ert-deftest test-windows-monitors-changed ()
++  "Lisp learns of a change of the monitors, and full screen stays."
++  (skip-unless (and (eq system-type 'windows-nt)
++                    (executable-find "powershell")))
++  (ert-with-temp-file output
++    (let ((w32-start-process-show-window t))
++      (call-process (expand-file-name invocation-name invocation-directory)
++                    nil nil nil "-Q" "-l"
++                    (symbol-file #'test-windows-write-monitor-changes 'defun)
++                    "--eval"
++                    (format "(test-windows-write-monitor-changes %S %S)"
++                            test-windows-monitors-script output)))
++    (pcase-let ((`(,calls ,normal ,fullscreen ,after)
++                 (read (with-temp-buffer
++                         (insert-file-contents output)
++                         (buffer-string)))))
++      (should (equal calls '(w32)))
++      (should (< normal fullscreen))
++      (should (= fullscreen after)))))
++
+ (provide 'test-windows)
+ 
+ ;;; test-windows.el ends here

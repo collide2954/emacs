@@ -72,10 +72,10 @@ index 407cd44..6279bbf 100644
           (concat "~" init-file-user "/_emacs"))
          ((not (eq system-type 'windows-nt))
 diff --git a/test/misc/test-windows.el b/test/misc/test-windows.el
-index 07bd7f3..83b86b0 100644
+index 37206ac..0426cc2 100644
 --- a/test/misc/test-windows.el
 +++ b/test/misc/test-windows.el
-@@ -313,6 +313,20 @@ It must not use another directory or file instead."
+@@ -312,6 +312,20 @@ It must not use another directory or file instead."
                                                       "/c" "test-tool"))
                       "from the tools")))))
  

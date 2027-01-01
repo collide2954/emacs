@@ -1,0 +1,871 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Brett Gilio <194427610+collide2954@users.noreply.github.com>
+Date: Fri, 1 Jan 2027 03:22:24 +0000
+Subject: [PATCH] Show sharp text on each monitor on MS-Windows
+
+Windows stretched the picture of a frame on a monitor with another scale
+than the primary one.
+
+* nt/emacs-x64.manifest, nt/emacs-x86.manifest: Declare that Emacs
+supports a scale for each monitor.
+* src/w32term.h (struct w32_output): New member dpi.
+(VERTICAL_SCROLL_BAR_TOP_BORDER, VERTICAL_SCROLL_BAR_BOTTOM_BORDER)
+(HORIZONTAL_SCROLL_BAR_LEFT_BORDER, HORIZONTAL_SCROLL_BAR_RIGHT_BORDER):
+Take a frame.
+* src/frame.h (FRAME_RES_X, FRAME_RES_Y, FRAME_RES): Use the scale of the
+monitor of the frame on MS-Windows.
+* src/w32fns.c (w32_window_dpi, w32_frame_res, w32_frame_metrics)
+(w32_adjust_window_rect, w32_set_frame_dpi): New functions.
+(w32_wnd_proc): Handle WM_DPICHANGED and WM_DPICHANGED_AFTERPARENT.
+(Fx_create_frame): Use the scale of the monitor of the new frame.
+(w32_create_tip_frame): New argument DPI.
+(Fx_show_tip): Pass it.
+* src/w32term.c (w32_read_socket): Report another scale to Lisp.
+(w32_get_scale_factor): Take a frame.
+* src/w32font.c (w32font_full_name): New argument F.
+* src/image.c (svg_load_image): Use the scale of
+the frame.
+* lisp/term/w32-win.el (w32-handle-config-changed-event): New function.
+* doc/emacs/msdos.texi (Windows Misc): Describe this.
+* test/misc/test-windows.el (test-windows-monitor-scale): New test.
+* test/misc/test-windows-resources/monitor-scale.ps1: New file.
+
+diff --git a/doc/emacs/msdos.texi b/doc/emacs/msdos.texi
+index 506616c..270449e 100644
+--- a/doc/emacs/msdos.texi
++++ b/doc/emacs/msdos.texi
+@@ -1164,6 +1164,16 @@ determined by @code{w32-fixed-font-alist}.
+   This section describes Windows-specific features that don't fit
+ anywhere else.
+ 
++@cindex scale of a monitor, MS-Windows
++@cindex high-resolution monitors, MS-Windows
++@cindex blurred text, MS-Windows
++  If you move a frame to a monitor that has another scale in the settings
++of Windows, or change that scale, Emacs changes the fonts, the scroll bars
++and the size of the frame to match.  The frame keeps about the same number
++of lines and columns.  This needs Windows 10 version 1703 or later.  On
++older versions, Emacs uses the scale of the primary monitor, and Windows
++stretches the frame on the others, so that text there looks blurred.
++
+ @vindex w32-use-visible-system-caret
+ @cindex screen reader software, MS-Windows
+   The variable @code{w32-use-visible-system-caret} is a flag that
+diff --git a/lisp/term/w32-win.el b/lisp/term/w32-win.el
+index 385f488..f2bcea6 100644
+--- a/lisp/term/w32-win.el
++++ b/lisp/term/w32-win.el
+@@ -172,6 +172,20 @@ and that window's buffer."
+              'private)))
+       (dnd-handle-movement (event-start event)))))
+ 
++(defun w32-handle-config-changed-event (event)
++  "Use the scale of the monitor that now shows the frame in EVENT."
++  (interactive "e")
++  (let ((frame (nth 2 event)))
++    (when (frame-live-p frame)
++      ;; Windows has changed the size of the frame with the scale, unless
++      ;; it is a child frame.
++      (let ((frame-inhibit-implied-resize
++             (if (frame-parent frame) frame-inhibit-implied-resize t)))
++        (reconsider-frame-fonts frame)))))
++
++(define-key special-event-map [config-changed-event]
++  #'w32-handle-config-changed-event)
++
+ (defun w32-drag-n-drop-other-frame (event)
+   "Edit the files listed in the drag-n-drop EVENT, in other frames.
+ May create new frames, or reuse existing ones.  The frame editing
+diff --git a/nt/emacs-x64.manifest b/nt/emacs-x64.manifest
+index f43e167..e3a8abc 100644
+--- a/nt/emacs-x64.manifest
++++ b/nt/emacs-x64.manifest
+@@ -35,6 +35,8 @@
+   <asmv3:application>
+     <asmv3:windowsSettings xmlns="http://schemas.microsoft.com/SMI/2005/WindowsSettings">
+       <dpiAware>true</dpiAware>
++      <!-- Each monitor can have its own scale: Windows 10 1703 and later -->
++      <dpiAwareness xmlns="http://schemas.microsoft.com/SMI/2016/WindowsSettings">PerMonitorV2, system</dpiAwareness>
+       <!-- Use UTF-8 for text in system calls: Windows 10 1903 and later -->
+       <activeCodePage xmlns="http://schemas.microsoft.com/SMI/2019/WindowsSettings">UTF-8</activeCodePage>
+       <!-- Allow long file names in libraries too, if the user enabled them in Windows -->
+diff --git a/nt/emacs-x86.manifest b/nt/emacs-x86.manifest
+index 93fe1af..593f7c5 100644
+--- a/nt/emacs-x86.manifest
++++ b/nt/emacs-x86.manifest
+@@ -35,6 +35,8 @@
+   <asmv3:application>
+     <asmv3:windowsSettings xmlns="http://schemas.microsoft.com/SMI/2005/WindowsSettings">
+       <dpiAware>true</dpiAware>
++      <!-- Each monitor can have its own scale: Windows 10 1703 and later -->
++      <dpiAwareness xmlns="http://schemas.microsoft.com/SMI/2016/WindowsSettings">PerMonitorV2, system</dpiAwareness>
+       <!-- Use UTF-8 for text in system calls: Windows 10 1903 and later -->
+       <activeCodePage xmlns="http://schemas.microsoft.com/SMI/2019/WindowsSettings">UTF-8</activeCodePage>
+       <!-- Allow long file names in libraries too, if the user enabled them in Windows -->
+diff --git a/src/frame.h b/src/frame.h
+index 091b112..189a242 100644
+--- a/src/frame.h
++++ b/src/frame.h
+@@ -989,7 +989,15 @@ default_pixels_per_inch_y (void)
+ 
+ /* Dots per inch of the screen the frame F is on.  */
+ 
+-#ifdef HAVE_WINDOW_SYSTEM
++#ifdef HAVE_NTGUI
++
++/* On MS-Windows, each monitor can have a scale of its own.  */
++
++#define FRAME_RES_X(f)	w32_frame_res (f)
++#define FRAME_RES_Y(f)	w32_frame_res (f)
++#define FRAME_RES(f)	w32_frame_res (f)
++
++#elif defined HAVE_WINDOW_SYSTEM
+ 
+ #define FRAME_RES_X(f)						\
+   (eassert (FRAME_WINDOW_P (f)), FRAME_DISPLAY_INFO (f)->resx)
+diff --git a/src/image.c b/src/image.c
+index e4fda6b..026b3e1 100644
+--- a/src/image.c
++++ b/src/image.c
+@@ -12216,8 +12216,8 @@ svg_load_image (struct frame *f, struct image *img, char *contents,
+   /* Check rsvg_handle too, to avoid librsvg 2.40.13 bug (Bug#36773#26).  */
+   if (!rsvg_handle || err) goto rsvg_error;
+ 
+-  rsvg_handle_set_dpi_x_y (rsvg_handle, FRAME_DISPLAY_INFO (f)->resx,
+-                           FRAME_DISPLAY_INFO (f)->resy);
++  rsvg_handle_set_dpi_x_y (rsvg_handle, FRAME_RES_X (f),
++                           FRAME_RES_Y (f));
+ 
+ #if LIBRSVG_CHECK_VERSION (2, 48, 0)
+   Lisp_Object user_css = image_spec_value (img->spec, QCcss, NULL);
+@@ -12248,8 +12248,8 @@ svg_load_image (struct frame *f, struct image *img, char *contents,
+   rsvg_handle = rsvg_handle_new ();
+   eassume (rsvg_handle);
+ 
+-  rsvg_handle_set_dpi_x_y (rsvg_handle, FRAME_DISPLAY_INFO (f)->resx,
+-                           FRAME_DISPLAY_INFO (f)->resy);
++  rsvg_handle_set_dpi_x_y (rsvg_handle, FRAME_RES_X (f),
++                           FRAME_RES_Y (f));
+ 
+   /* Set base_uri for properly handling referenced images (via 'href').
+      Can be explicitly specified using `:base_uri' image property.
+@@ -12307,7 +12307,7 @@ svg_load_image (struct frame *f, struct image *img, char *contents,
+       /* Try the intrinsic dimensions first.  */
+       gboolean has_width, has_height;
+       RsvgLength iwidth, iheight;
+-      double dpi = FRAME_DISPLAY_INFO (f)->resx;
++      double dpi = FRAME_RES_X (f);
+ 
+       rsvg_handle_get_intrinsic_dimensions (rsvg_handle,
+ 					    &has_width, &iwidth,
+@@ -12464,8 +12464,8 @@ svg_load_image (struct frame *f, struct image *img, char *contents,
+   /* Check rsvg_handle too, to avoid librsvg 2.40.13 bug (Bug#36773#26).  */
+   if (!rsvg_handle || err) goto rsvg_error;
+ 
+-  rsvg_handle_set_dpi_x_y (rsvg_handle, FRAME_DISPLAY_INFO (f)->resx,
+-                           FRAME_DISPLAY_INFO (f)->resy);
++  rsvg_handle_set_dpi_x_y (rsvg_handle, FRAME_RES_X (f),
++                           FRAME_RES_Y (f));
+ 
+ #if LIBRSVG_CHECK_VERSION (2, 48, 0)
+   /* Set the CSS for the wrapped SVG.  See the comment above the
+@@ -12478,8 +12478,8 @@ svg_load_image (struct frame *f, struct image *img, char *contents,
+   rsvg_handle = rsvg_handle_new ();
+   eassume (rsvg_handle);
+ 
+-  rsvg_handle_set_dpi_x_y (rsvg_handle, FRAME_DISPLAY_INFO (f)->resx,
+-                           FRAME_DISPLAY_INFO (f)->resy);
++  rsvg_handle_set_dpi_x_y (rsvg_handle, FRAME_RES_X (f),
++                           FRAME_RES_Y (f));
+ 
+   /* Set base_uri for properly handling referenced images (via 'href').
+      Can be explicitly specified using `:base_uri' image property.
+diff --git a/src/w32fns.c b/src/w32fns.c
+index 047c561..ee586b3 100644
+--- a/src/w32fns.c
++++ b/src/w32fns.c
+@@ -254,6 +254,15 @@ static GetMonitorInfo_Proc get_monitor_info_fn = NULL;
+ static MonitorFromWindow_Proc monitor_from_window_fn = NULL;
+ static EnumDisplayMonitors_Proc enum_display_monitors_fn = NULL;
+ static GetTitleBarInfo_Proc get_title_bar_info_fn = NULL;
++
++/* These need Windows 10 (1607).  */
++typedef UINT (WINAPI * GetDpiForWindow_Proc) (HWND);
++typedef int (WINAPI * GetSystemMetricsForDpi_Proc) (int, UINT);
++typedef BOOL (WINAPI * AdjustWindowRectExForDpi_Proc)
++  (LPRECT, DWORD, BOOL, DWORD, UINT);
++static GetDpiForWindow_Proc get_dpi_for_window_fn;
++static GetSystemMetricsForDpi_Proc get_system_metrics_for_dpi_fn;
++static AdjustWindowRectExForDpi_Proc adjust_window_rect_ex_for_dpi_fn;
+ extern IsDebuggerPresent_Proc is_debugger_present;
+ IsDebuggerPresent_Proc is_debugger_present = NULL;
+ extern SetThreadDescription_Proc set_thread_description;
+@@ -2112,12 +2121,74 @@ w32_set_title (struct frame *f, Lisp_Object name, Lisp_Object old_name)
+   w32_set_title_bar_text (f, name);
+ }
+ 
++/* Return the dots per inch of the monitor that shows HWND, or 0 if
++   Windows uses those of the primary monitor for all.  */
++static int
++w32_window_dpi (HWND hwnd)
++{
++  return get_dpi_for_window_fn ? get_dpi_for_window_fn (hwnd) : 0;
++}
++
++/* Return the dots per inch of the monitor that shows frame F.  */
++double
++w32_frame_res (struct frame *f)
++{
++  return (FRAME_W32_P (f) && f->output_data.w32->dpi
++	  ? f->output_data.w32->dpi : one_w32_display_info.resy);
++}
++
++/* Like GetSystemMetrics (INDEX), but for the monitor that shows F.  */
++int
++w32_frame_metrics (struct frame *f, int index)
++{
++  return (get_system_metrics_for_dpi_fn && f->output_data.w32->dpi
++	  ? get_system_metrics_for_dpi_fn (index, f->output_data.w32->dpi)
++	  : GetSystemMetrics (index));
++}
++
++/* Make RECT, the inside of the window of F, include the title bar and
++   the borders, and a menu bar if MENU_P.  */
++void
++w32_adjust_window_rect (struct frame *f, RECT *rect, bool menu_p)
++{
++  DWORD style = f->output_data.w32->dwStyle;
++
++  if (adjust_window_rect_ex_for_dpi_fn && f->output_data.w32->dpi)
++    adjust_window_rect_ex_for_dpi_fn (rect, style, menu_p, 0,
++				      f->output_data.w32->dpi);
++  else
++    AdjustWindowRect (rect, style, menu_p);
++}
++
++/* Record that the monitor that shows F has DPI dots per inch.  Return
++   false if they are as before.  Otherwise the caller must arrange for a
++   call of `reconsider-frame-fonts'.  */
++bool
++w32_set_frame_dpi (struct frame *f, int dpi)
++{
++  if (!dpi || dpi == w32_frame_res (f))
++    return false;
++
++  /* Keep widths that the user specified.  */
++  bool width_p = (FRAME_CONFIG_SCROLL_BAR_WIDTH (f)
++		  == w32_frame_metrics (f, SM_CXVSCROLL));
++  bool height_p = (FRAME_CONFIG_SCROLL_BAR_HEIGHT (f)
++		   == w32_frame_metrics (f, SM_CXHSCROLL));
++
++  f->output_data.w32->dpi = dpi;
++  if (width_p)
++    w32_set_scroll_bar_default_width (f);
++  if (height_p)
++    w32_set_scroll_bar_default_height (f);
++  return true;
++}
++
+ void
+ w32_set_scroll_bar_default_width (struct frame *f)
+ {
+   int unit = FRAME_COLUMN_WIDTH (f);
+ 
+-  FRAME_CONFIG_SCROLL_BAR_WIDTH (f) = GetSystemMetrics (SM_CXVSCROLL);
++  FRAME_CONFIG_SCROLL_BAR_WIDTH (f) = w32_frame_metrics (f, SM_CXVSCROLL);
+   FRAME_CONFIG_SCROLL_BAR_COLS (f)
+     = (FRAME_CONFIG_SCROLL_BAR_WIDTH (f) + unit - 1) / unit;
+ }
+@@ -2128,7 +2199,7 @@ w32_set_scroll_bar_default_height (struct frame *f)
+ {
+   int unit = FRAME_LINE_HEIGHT (f);
+ 
+-  FRAME_CONFIG_SCROLL_BAR_HEIGHT (f) = GetSystemMetrics (SM_CXHSCROLL);
++  FRAME_CONFIG_SCROLL_BAR_HEIGHT (f) = w32_frame_metrics (f, SM_CXHSCROLL);
+   FRAME_CONFIG_SCROLL_BAR_LINES (f)
+     = (FRAME_CONFIG_SCROLL_BAR_HEIGHT (f) + unit - 1) / unit;
+ }
+@@ -2738,8 +2809,8 @@ w32_createwindow (struct frame *f, int *coords)
+   rect.right = FRAME_PIXEL_WIDTH (f);
+   rect.bottom = FRAME_PIXEL_HEIGHT (f);
+ 
+-  AdjustWindowRect (&rect, f->output_data.w32->dwStyle,
+-		    FRAME_EXTERNAL_MENU_BAR (f) && !parent_hwnd);
++  w32_adjust_window_rect (f, &rect,
++			  FRAME_EXTERNAL_MENU_BAR (f) && !parent_hwnd);
+ 
+   /* Do first time app init */
+   w32_init_class (hinst);
+@@ -5537,7 +5608,7 @@ w32_wnd_proc (HWND hwnd, UINT msg, WPARAM wParam, LPARAM lParam)
+ 	      menu_font = CreateFontIndirect (&menu_logfont);
+ 	      old_font = SelectObject (hdc, menu_font);
+ 
+-	      pMis->itemHeight = GetSystemMetrics (SM_CYMENUSIZE);
++	      pMis->itemHeight = w32_frame_metrics (f, SM_CYMENUSIZE);
+ 	      if (title)
+ 		{
+ 		  if (unicode_append_menu)
+@@ -5588,7 +5659,7 @@ w32_wnd_proc (HWND hwnd, UINT msg, WPARAM wParam, LPARAM lParam)
+ 		  if (unicode_append_menu)
+ 		    ExtTextOutW (hdc,
+ 				 pDis->rcItem.left
+-				 + GetSystemMetrics (SM_CXMENUCHECK),
++				 + w32_frame_metrics (f, SM_CXMENUCHECK),
+ 				 pDis->rcItem.top,
+ 				 ETO_OPAQUE, &pDis->rcItem,
+ 				 (WCHAR *) title,
+@@ -5596,7 +5667,7 @@ w32_wnd_proc (HWND hwnd, UINT msg, WPARAM wParam, LPARAM lParam)
+ 		  else
+ 		    ExtTextOut (hdc,
+ 				pDis->rcItem.left
+-				+ GetSystemMetrics (SM_CXMENUCHECK),
++				+ w32_frame_metrics (f, SM_CXMENUCHECK),
+ 				pDis->rcItem.top,
+ 				ETO_OPAQUE, &pDis->rcItem,
+ 				title, strlen (title), NULL);
+@@ -5652,6 +5723,26 @@ w32_wnd_proc (HWND hwnd, UINT msg, WPARAM wParam, LPARAM lParam)
+       my_post_msg (&wmsg, hwnd, msg, wParam, lParam);
+       goto dflt;
+ 
++    case WM_DPICHANGED:
++      /* The window is now on a monitor with another scale, or that
++	 scale has changed.  Use the size that Windows suggests: with
++	 another one, the window could be back on the first monitor.  */
++      my_post_msg (&wmsg, hwnd, msg, wParam, lParam);
++      f = w32_window_to_frame (dpyinfo, hwnd);
++      if (f && !FRAME_TOOLTIP_P (f))
++	{
++	  const RECT *rect = (const RECT *) lParam;
++	  SetWindowPos (hwnd, NULL, rect->left, rect->top,
++			rect->right - rect->left, rect->bottom - rect->top,
++			SWP_NOZORDER | SWP_NOACTIVATE);
++	}
++      return 0;
++
++    case WM_DPICHANGED_AFTERPARENT:
++      /* This is a child frame.  Windows suggests no size for it.  */
++      my_post_msg (&wmsg, hwnd, WM_DPICHANGED, w32_window_dpi (hwnd), 0);
++      return 0;
++
+     case WM_SETTINGCHANGE:
+       /* Inform the Lisp thread that some system-wide setting has
+ 	 changed, so if Emacs is interested in some of them, it could
+@@ -6034,7 +6125,7 @@ my_create_tip_window (struct frame *f)
+   rect.right = FRAME_PIXEL_WIDTH (f);
+   rect.bottom = FRAME_PIXEL_HEIGHT (f);
+ 
+-  AdjustWindowRect (&rect, f->output_data.w32->dwStyle, false);
++  w32_adjust_window_rect (f, &rect, false);
+ 
+   tip_window = FRAME_W32_WINDOW (f)
+     = CreateWindow (EMACS_CLASS,
+@@ -6634,6 +6725,11 @@ DEFUN ("x-create-frame", Fx_create_frame, Sx_create_frame,
+   adjust_frame_size (f, FRAME_TEXT_WIDTH (f), FRAME_TEXT_HEIGHT (f),
+ 		     0, true, Qx_create_frame_2);
+ 
++  /* The fonts are for the primary monitor, but now the frame can be on
++     another one.  */
++  if (w32_set_frame_dpi (f, w32_window_dpi (FRAME_W32_WINDOW (f))))
++    Freconsider_frame_fonts (frame);
++
+   /* Process fullscreen parameter here in the hope that normalizing a
+      fullheight/fullwidth frame will produce the size set by the last
+      adjust_frame_size call.  */
+@@ -7426,7 +7522,8 @@ unwind_create_tip_frame (Lisp_Object frame)
+    when this happens.  */
+ 
+ static Lisp_Object
+-w32_create_tip_frame (struct w32_display_info *dpyinfo, Lisp_Object parms)
++w32_create_tip_frame (struct w32_display_info *dpyinfo, Lisp_Object parms,
++		      int dpi)
+ {
+   struct frame *f;
+   Lisp_Object frame;
+@@ -7470,6 +7567,7 @@ w32_create_tip_frame (struct w32_display_info *dpyinfo, Lisp_Object parms)
+   f->terminal = dpyinfo->terminal;
+   f->output_method = output_w32;
+   f->output_data.w32 = xzalloc (sizeof (struct w32_output));
++  f->output_data.w32->dpi = dpi;
+ 
+   FRAME_FONTSET (f)  = -1;
+   fset_icon_name (f, Qnil);
+@@ -7832,8 +7930,14 @@ DEFUN ("x-show-tip", Fx_show_tip, Sx_show_tip, 1, 6, 0,
+   else
+     CHECK_FIXNUM (dy);
+ 
++  int dpi = XFRAME (frame)->output_data.w32->dpi;
++
+   if (FRAMEP (tip_frame) && FRAME_LIVE_P (XFRAME (tip_frame)))
+     {
++      /* A tooltip for a monitor with another scale needs other fonts.  */
++      if (XFRAME (tip_frame)->output_data.w32->dpi != dpi)
++	tip_last_frame = Qnil;
++
+       if (FRAME_VISIBLE_P (XFRAME (tip_frame))
+ 	  && EQ (frame, tip_last_frame)
+ 	  && !NILP (Fequal_including_properties (string, tip_last_string))
+@@ -7954,7 +8058,8 @@ DEFUN ("x-show-tip", Fx_show_tip, Sx_show_tip, 1, 6, 0,
+       /* Create a frame for the tooltip and record it in the global
+ 	 variable tip_frame.  */
+       struct frame *f;		/* The value is unused.  */
+-      if (NILP (tip_frame = w32_create_tip_frame (FRAME_DISPLAY_INFO (f), parms)))
++      if (NILP (tip_frame = w32_create_tip_frame (FRAME_DISPLAY_INFO (f), parms,
++						   dpi)))
+ 	{
+ 	  /* Creating the tip frame failed.  */
+ 	  unblock_input ();
+@@ -8058,8 +8163,7 @@ DEFUN ("x-show-tip", Fx_show_tip, Sx_show_tip, 1, 6, 0,
+     rect.left = rect.top = 0;
+     rect.right = width;
+     rect.bottom = height;
+-    AdjustWindowRect (&rect, tip_f->output_data.w32->dwStyle,
+-		      FRAME_EXTERNAL_MENU_BAR (tip_f));
++    w32_adjust_window_rect (tip_f, &rect, FRAME_EXTERNAL_MENU_BAR (tip_f));
+ 
+     /* Position and size tooltip and put it in the topmost group.  */
+     SetWindowPos (FRAME_W32_WINDOW (tip_f), HWND_TOPMOST,
+@@ -9415,15 +9519,15 @@ and width values are in pixels.
+ 	}
+     }
+   else if ((window.dwStyle & WS_CAPTION) == WS_CAPTION)
+-    title_bar_height = GetSystemMetrics (SM_CYCAPTION);
++    title_bar_height = w32_frame_metrics (f, SM_CYCAPTION);
+   /* Menu bar.  */
+   menu_bar.cbSize = sizeof (menu_bar);
+   menu_bar.rcBar.right = menu_bar.rcBar.left = 0;
+   menu_bar.rcBar.top = menu_bar.rcBar.bottom = 0;
+ 
+   GetMenuBarInfo (FRAME_W32_WINDOW (f), 0xFFFFFFFD, 0, &menu_bar);
+-  single_menu_bar_height = GetSystemMetrics (SM_CYMENU);
+-  wrapped_menu_bar_height = GetSystemMetrics (SM_CYMENUSIZE);
++  single_menu_bar_height = w32_frame_metrics (f, SM_CYMENU);
++  wrapped_menu_bar_height = w32_frame_metrics (f, SM_CYMENUSIZE);
+   unblock_input ();
+ 
+   left = window.rcWindow.left;
+@@ -12299,6 +12403,12 @@ globals_of_w32fns (void)
+     get_proc_addr (user32_lib, "EnumDisplayMonitors");
+   get_title_bar_info_fn = (GetTitleBarInfo_Proc)
+     get_proc_addr (user32_lib, "GetTitleBarInfo");
++  get_dpi_for_window_fn = (GetDpiForWindow_Proc)
++    get_proc_addr (user32_lib, "GetDpiForWindow");
++  get_system_metrics_for_dpi_fn = (GetSystemMetricsForDpi_Proc)
++    get_proc_addr (user32_lib, "GetSystemMetricsForDpi");
++  adjust_window_rect_ex_for_dpi_fn = (AdjustWindowRectExForDpi_Proc)
++    get_proc_addr (user32_lib, "AdjustWindowRectExForDpi");
+ #ifndef CYGWIN
+   system_parameters_info_w_fn = (SystemParametersInfoW_Proc)
+     get_proc_addr (user32_lib, "SystemParametersInfoW");
+diff --git a/src/w32font.c b/src/w32font.c
+index 901355a..b897515 100644
+--- a/src/w32font.c
++++ b/src/w32font.c
+@@ -61,7 +61,8 @@ static BYTE w32_antialias_type (Lisp_Object);
+ static Lisp_Object lispy_antialias_type (BYTE);
+ 
+ static Lisp_Object font_supported_scripts (FONTSIGNATURE *);
+-static int w32font_full_name (LOGFONT *, Lisp_Object, int, char *, int);
++static int w32font_full_name (struct frame *, LOGFONT *, Lisp_Object, int,
++			      char *, int);
+ static void compute_metrics (HDC, struct w32font_info *, unsigned int,
+                              struct w32_metric_cache *);
+ 
+@@ -1112,7 +1113,7 @@ w32font_open_internal (struct frame *f, Lisp_Object font_entity,
+        96 bytes and go up in steps of 32.  */
+     len = 96;
+     name = alloca (len);
+-    while (name && w32font_full_name (&logfont, font_entity, pixel_size,
++    while (name && w32font_full_name (f, &logfont, font_entity, pixel_size,
+                                       name, len) < 0)
+       {
+         len += 32;
+@@ -2599,7 +2600,7 @@ font_supported_scripts (FONTSIGNATURE * sig)
+    The full name is in fcname format, with weight, slant and antialiasing
+    specified if they are not "normal".  */
+ static int
+-w32font_full_name (LOGFONT * font, Lisp_Object font_obj,
++w32font_full_name (struct frame *f, LOGFONT * font, Lisp_Object font_obj,
+ 		   int pixel_size, char *name, int nbytes)
+ {
+   int len, height, outline;
+@@ -2643,7 +2644,7 @@ w32font_full_name (LOGFONT * font, Lisp_Object font_obj,
+     {
+       if (outline)
+         {
+-          double pointsize = height * 72.0 / one_w32_display_info.resy;
++          double pointsize = height * 72.0 / FRAME_RES_Y (f);
+           /* Round to nearest half point.  floor is used, since round is not
+ 	     supported in MS library.  */
+           pointsize = floor (pointsize * 2 + 0.5) / 2;
+diff --git a/src/w32term.c b/src/w32term.c
+index 2fdce10..5fd58d3 100644
+--- a/src/w32term.c
++++ b/src/w32term.c
+@@ -195,10 +195,6 @@ HANDLE hMainThread = NULL;
+ 
+ static int vertical_scroll_bar_min_handle;
+ static int horizontal_scroll_bar_min_handle;
+-static int vertical_scroll_bar_top_border;
+-static int vertical_scroll_bar_bottom_border;
+-static int horizontal_scroll_bar_left_border;
+-static int horizontal_scroll_bar_right_border;
+ 
+ static int last_scroll_bar_drag_pos;
+ 
+@@ -419,19 +415,16 @@ w32_restore_glyph_string_clip (struct glyph_string *s)
+ }
+ 
+ static void
+-w32_get_scale_factor(struct w32_display_info *dpyinfo, int *scale_x, int *scale_y)
++w32_get_scale_factor (struct frame *f, int *scale_x, int *scale_y)
+ {
+   const int base_res = 96;
+ 
+   *scale_x = *scale_y = 1;
+ 
+-  if (dpyinfo)
+-    {
+-      if (dpyinfo->resx > base_res)
+-	*scale_x = floor (dpyinfo->resx / base_res);
+-      if (dpyinfo->resy > base_res)
+-	*scale_y = floor (dpyinfo->resy / base_res);
+-    }
++  if (FRAME_RES_X (f) > base_res)
++    *scale_x = floor (FRAME_RES_X (f) / base_res);
++  if (FRAME_RES_Y (f) > base_res)
++    *scale_y = floor (FRAME_RES_Y (f) / base_res);
+ }
+ 
+ /*
+@@ -448,10 +441,8 @@ w32_get_scale_factor(struct w32_display_info *dpyinfo, int *scale_x, int *scale_
+ static void
+ w32_draw_underwave (struct glyph_string *s, COLORREF color)
+ {
+-  struct w32_display_info *dpyinfo = FRAME_DISPLAY_INFO (s->f);
+-
+   int scale_x, scale_y;
+-  w32_get_scale_factor (dpyinfo, &scale_x, &scale_y);
++  w32_get_scale_factor (s->f, &scale_x, &scale_y);
+ 
+   int wave_height = 3 * scale_y, wave_length = 2 * scale_x, thickness = scale_y;
+   int dx, dy, x0, y0, width, x1, y1, x2, y2, odd, xmax;
+@@ -4063,6 +4054,7 @@ w32_set_scroll_bar_thumb (struct scroll_bar *bar,
+ 			  int portion, int position, int whole)
+ {
+   Window w = SCROLL_BAR_W32_WINDOW (bar);
++  struct frame *f = XFRAME (WINDOW_FRAME (XWINDOW (bar->window)));
+   /* We use the whole scroll-bar height in the calculations below, to
+      avoid strange effects like scrolling backwards when just clicking
+      on the handle (without moving it).  */
+@@ -4704,6 +4696,7 @@ w32_scroll_bar_handle_click (struct scroll_bar *bar, W32Msg *msg,
+   emacs_event->timestamp = msg->msg.time;
+ 
+   {
++    struct frame *f = XFRAME (WINDOW_FRAME (XWINDOW (bar->window)));
+     int top_range = VERTICAL_SCROLL_BAR_TOP_RANGE (f, bar->height);
+     int y;
+     int dragging = bar->dragging;
+@@ -4723,7 +4716,6 @@ w32_scroll_bar_handle_click (struct scroll_bar *bar, W32Msg *msg,
+       y = si.nPos;
+ 
+     bar->dragging = 0;
+-    struct frame *f;		/* Value is not used.  */
+     FRAME_DISPLAY_INFO (f)->last_mouse_scroll_bar_pos = msg->msg.wParam;
+ 
+     switch (sb_event)
+@@ -4820,6 +4812,7 @@ w32_horizontal_scroll_bar_handle_click (struct scroll_bar *bar, W32Msg *msg,
+   emacs_event->timestamp = msg->msg.time;
+ 
+   {
++    struct frame *f = XFRAME (WINDOW_FRAME (XWINDOW (bar->window)));
+     int left_range = HORIZONTAL_SCROLL_BAR_LEFT_RANGE (f, bar->width);
+     int x, y;
+     int dragging = bar->dragging;
+@@ -4840,7 +4833,6 @@ w32_horizontal_scroll_bar_handle_click (struct scroll_bar *bar, W32Msg *msg,
+     y = si.nMax - si.nPage;
+ 
+     bar->dragging = 0;
+-    struct frame *f;		/* Value is not used.  */
+     FRAME_DISPLAY_INFO (f)->last_mouse_scroll_bar_pos = msg->msg.wParam;
+ 
+     switch (sb_event)
+@@ -6045,6 +6037,18 @@ w32_read_socket (struct terminal *terminal,
+ 	  check_visibility = 1;
+ 	  break;
+ 
++	case WM_DPICHANGED:
++	  f = w32_window_to_frame (dpyinfo, msg.msg.hwnd);
++
++	  if (f && !FRAME_TOOLTIP_P (f)
++	      && w32_set_frame_dpi (f, LOWORD (msg.msg.wParam)))
++	    {
++	      inev.kind = CONFIG_CHANGED_EVENT;
++	      XSETFRAME (inev.frame_or_window, f);
++	      inev.arg = Qfont_render;
++	    }
++	  break;
++
+ 	case WM_DISPLAYCHANGE:
+ 	  f = w32_window_to_frame (dpyinfo, msg.msg.hwnd);
+ 
+@@ -7171,7 +7175,7 @@ w32_set_window_size (struct frame *f, bool change_gravity,
+ 
+       /* Why is (apparently) SM_CYMENUSIZE needed here instead of
+ 	 SM_CYMENU ??  */
+-      default_menu_bar_height = GetSystemMetrics (SM_CYMENUSIZE);
++      default_menu_bar_height = w32_frame_metrics (f, SM_CYMENUSIZE);
+ 
+       if ((default_menu_bar_height > 0)
+ 	  && (menu_bar_height > default_menu_bar_height)
+@@ -7186,7 +7190,7 @@ w32_set_window_size (struct frame *f, bool change_gravity,
+   rect.right = width;
+   rect.bottom = height;
+ 
+-  AdjustWindowRect (&rect, f->output_data.w32->dwStyle, menu_bar_height > 0);
++  w32_adjust_window_rect (f, &rect, menu_bar_height > 0);
+ 
+   if (!(f->after_make_frame)
+       && !(f->want_fullscreen & FULLSCREEN_WAIT)
+@@ -7278,7 +7282,7 @@ w32_set_window_size_and_position (struct frame *f, int width, int height)
+ 
+       /* Why is (apparently) SM_CYMENUSIZE needed here instead of
+ 	 SM_CYMENU ??  */
+-      default_menu_bar_height = GetSystemMetrics (SM_CYMENUSIZE);
++      default_menu_bar_height = w32_frame_metrics (f, SM_CYMENUSIZE);
+ 
+       if ((default_menu_bar_height > 0)
+ 	  && (menu_bar_height > default_menu_bar_height)
+@@ -7294,7 +7298,7 @@ w32_set_window_size_and_position (struct frame *f, int width, int height)
+   rect.right = rect.left + width;
+   rect.bottom = rect.top + height;
+ 
+-  AdjustWindowRect (&rect, f->output_data.w32->dwStyle, menu_bar_height > 0);
++  w32_adjust_window_rect (f, &rect, menu_bar_height > 0);
+ 
+   if (!FRAME_PARENT_FRAME (f))
+     my_set_window_pos (FRAME_W32_WINDOW (f), NULL,
+@@ -8249,13 +8253,6 @@ w32_initialize (void)
+     /* Ensure scrollbar handles are at least 5 pixels.  */
+     vertical_scroll_bar_min_handle = 5;
+     horizontal_scroll_bar_min_handle = 5;
+-
+-    /* For either kind of scroll bar, take account of the arrows; these
+-       effectively form the border of the main scroll bar range.  */
+-    vertical_scroll_bar_top_border = vertical_scroll_bar_bottom_border
+-      = GetSystemMetrics (SM_CYVSCROLL);
+-    horizontal_scroll_bar_left_border = horizontal_scroll_bar_right_border
+-      = GetSystemMetrics (SM_CYHSCROLL);
+   }
+ 
+   w32_get_mouse_wheel_vertical_delta ();
+@@ -8266,6 +8263,7 @@ void
+ syms_of_w32term (void)
+ {
+   DEFSYM (Qvendor_specific_keysyms, "vendor-specific-keysyms");
++  DEFSYM (Qfont_render, "font-render");
+ 
+   DEFSYM (Qadded, "added");
+   DEFSYM (Qremoved, "removed");
+diff --git a/src/w32term.h b/src/w32term.h
+index aec957b..50c50f5 100644
+--- a/src/w32term.h
++++ b/src/w32term.h
+@@ -236,6 +236,10 @@ extern void w32_clear_under_internal_border (struct frame *);
+ extern void w32_change_tab_bar_height (struct frame *, int);
+ extern void w32_change_tool_bar_height (struct frame *, int);
+ extern void w32_implicitly_set_name (struct frame *, Lisp_Object, Lisp_Object);
++extern double w32_frame_res (struct frame *);
++extern int w32_frame_metrics (struct frame *, int);
++extern void w32_adjust_window_rect (struct frame *, RECT *, bool);
++extern bool w32_set_frame_dpi (struct frame *, int);
+ extern void w32_set_scroll_bar_default_width (struct frame *);
+ extern void w32_set_scroll_bar_default_height (struct frame *);
+ 
+@@ -389,6 +393,10 @@ struct w32_output
+   /* This is the Emacs structure for the display this frame is on.  */
+   /* struct w32_display_info *display_info; */
+ 
++  /* The dots per inch of the monitor that shows this frame, or 0 if they
++     are those of the display.  */
++  int dpi;
++
+   /* Nonzero means our parent is another application's window
+      and was explicitly specified.  */
+   unsigned explicit_parent : 1;
+@@ -579,7 +587,8 @@ struct scroll_bar {
+ /* Return the inside height of vertical scroll bar, given the outside
+    height.  See VERTICAL_SCROLL_BAR_TOP_RANGE too.  */
+ #define VERTICAL_SCROLL_BAR_INSIDE_HEIGHT(f,height)			\
+-  ((height) - VERTICAL_SCROLL_BAR_TOP_BORDER - VERTICAL_SCROLL_BAR_BOTTOM_BORDER)
++  ((height) - VERTICAL_SCROLL_BAR_TOP_BORDER (f)			\
++   - VERTICAL_SCROLL_BAR_BOTTOM_BORDER (f))
+ 
+ /* Return the inside height of a horizontal scroll bar, given the
+    outside height.  */
+@@ -601,7 +610,8 @@ struct scroll_bar {
+ /* Return the inside width of horizontal scroll bar, given the outside
+    width.  See HORIZONTAL_SCROLL_BAR_LEFT_RANGE too.  */
+ #define HORIZONTAL_SCROLL_BAR_INSIDE_WIDTH(f,width)			\
+-  ((width) - HORIZONTAL_SCROLL_BAR_LEFT_BORDER - HORIZONTAL_SCROLL_BAR_RIGHT_BORDER)
++  ((width) - HORIZONTAL_SCROLL_BAR_LEFT_BORDER (f)			\
++   - HORIZONTAL_SCROLL_BAR_RIGHT_BORDER (f))
+ 
+ 
+ /* Border widths for scroll bars.
+@@ -614,14 +624,16 @@ struct scroll_bar {
+ 
+    The handle moves up and down/back and forth in a rectangle inset
+    from the edges of the scroll bar.  These are widths by which we
+-   inset the handle boundaries from the scroll bar edges.  */
++   inset the handle boundaries from the scroll bar edges.  For either
++   kind of scroll bar, take account of the arrows; these effectively form
++   the border of the main scroll bar range.  */
+ #define VERTICAL_SCROLL_BAR_LEFT_BORDER (0)
+ #define VERTICAL_SCROLL_BAR_RIGHT_BORDER (0)
+-#define VERTICAL_SCROLL_BAR_TOP_BORDER (vertical_scroll_bar_top_border)
+-#define VERTICAL_SCROLL_BAR_BOTTOM_BORDER (vertical_scroll_bar_bottom_border)
++#define VERTICAL_SCROLL_BAR_TOP_BORDER(f) w32_frame_metrics (f, SM_CYVSCROLL)
++#define VERTICAL_SCROLL_BAR_BOTTOM_BORDER(f) w32_frame_metrics (f, SM_CYVSCROLL)
+ 
+-#define HORIZONTAL_SCROLL_BAR_LEFT_BORDER (horizontal_scroll_bar_left_border)
+-#define HORIZONTAL_SCROLL_BAR_RIGHT_BORDER (horizontal_scroll_bar_right_border)
++#define HORIZONTAL_SCROLL_BAR_LEFT_BORDER(f) w32_frame_metrics (f, SM_CYHSCROLL)
++#define HORIZONTAL_SCROLL_BAR_RIGHT_BORDER(f) w32_frame_metrics (f, SM_CYHSCROLL)
+ #define HORIZONTAL_SCROLL_BAR_TOP_BORDER (0)
+ #define HORIZONTAL_SCROLL_BAR_BOTTOM_BORDER (0)
+ 
+@@ -661,6 +673,13 @@ do { \
+   w32_fill_area (f, hdc, FRAME_BACKGROUND_PIXEL (f), px, py, nx, ny)
+ 
+ /* Define for earlier versions of Visual C */
++#ifndef WM_DPICHANGED
++#define WM_DPICHANGED 0x02E0
++#endif
++#ifndef WM_DPICHANGED_AFTERPARENT
++#define WM_DPICHANGED_AFTERPARENT 0x02E3
++#endif
++
+ #ifndef WM_MOUSEWHEEL
+ #define WM_MOUSEWHEEL 		       (WM_MOUSELAST + 1)
+ #endif /* WM_MOUSEWHEEL */
+diff --git a/test/misc/test-windows-resources/monitor-scale.ps1 b/test/misc/test-windows-resources/monitor-scale.ps1
+new file mode 100644
+index 0000000..918f104
+--- /dev/null
++++ b/test/misc/test-windows-resources/monitor-scale.ps1
+@@ -0,0 +1,40 @@
++# Do what Windows does when a window comes to a monitor with another scale: send WM_DPICHANGED with a new size.
++# WINDOW is its number, and FROM and TO are percentages of the real scale of its monitor.
++param([long]$Window, [int]$From, [int]$To)
++$ErrorActionPreference = 'Stop'
++Add-Type -TypeDefinition @'
++using System;
++using System.Runtime.InteropServices;
++public static class Scale {
++  [StructLayout(LayoutKind.Sequential)] public struct Rect { public int left, top, right, bottom; }
++  [DllImport("user32.dll")] static extern bool SetProcessDpiAwarenessContext(IntPtr context);
++  [DllImport("user32.dll")] static extern IntPtr GetWindowDpiAwarenessContext(IntPtr window);
++  [DllImport("user32.dll")] static extern bool AreDpiAwarenessContextsEqual(IntPtr a, IntPtr b);
++  [DllImport("user32.dll")] static extern int GetDpiForWindow(IntPtr window);
++  [DllImport("user32.dll")] static extern bool GetWindowRect(IntPtr window, out Rect rect);
++  [DllImport("user32.dll")] static extern int GetWindowThreadProcessId(IntPtr window, out int process);
++  [DllImport("user32.dll")] static extern IntPtr SendMessage(IntPtr window, int message, IntPtr w, IntPtr l);
++  [DllImport("kernel32.dll")] static extern IntPtr OpenProcess(int access, bool inherit, int process);
++  [DllImport("kernel32.dll")] static extern IntPtr VirtualAllocEx(IntPtr process, IntPtr address, IntPtr size, int type, int protect);
++  [DllImport("kernel32.dll")] static extern bool WriteProcessMemory(IntPtr process, IntPtr address, ref Rect rect, IntPtr size, IntPtr written);
++  public static void Change(long number, int from, int to) {
++    IntPtr window = new IntPtr(number), perMonitor = new IntPtr(-4), size = new IntPtr(16);
++    SetProcessDpiAwarenessContext(perMonitor);
++    if (!AreDpiAwarenessContextsEqual(GetWindowDpiAwarenessContext(window), perMonitor))
++      throw new Exception("Windows scales this window itself");
++    Rect rect;
++    GetWindowRect(window, out rect);
++    rect.right = rect.left + (rect.right - rect.left) * to / from;
++    rect.bottom = rect.top + (rect.bottom - rect.top) * to / from;
++    int id, dpi = GetDpiForWindow(window) * to / 100;
++    GetWindowThreadProcessId(window, out id);
++    // The size must be in the memory of the other process.
++    IntPtr process = OpenProcess(0x38, false, id);
++    IntPtr address = VirtualAllocEx(process, IntPtr.Zero, size, 0x1000, 4);
++    if (!WriteProcessMemory(process, address, ref rect, size, IntPtr.Zero))
++      throw new Exception("No access to the process of the window");
++    SendMessage(window, 0x02E0, new IntPtr(dpi << 16 | dpi), address);
++  }
++}
++'@
++[Scale]::Change($Window, $From, $To)
+diff --git a/test/misc/test-windows.el b/test/misc/test-windows.el
+index 0426cc2..520f14c 100644
+--- a/test/misc/test-windows.el
++++ b/test/misc/test-windows.el
+@@ -17,6 +17,7 @@
+ 
+ ;;; Code:
+ 
++(require 'cl-lib)
+ (require 'ert)
+ (require 'ert-x)
+ (require 'grep)
+@@ -326,6 +327,62 @@ It must not use another directory or file instead."
+                      (file-name-as-directory
+                       (expand-file-name "data" root)))))))
+ 
++;; Each monitor can have a scale of its own.
++(defconst test-windows-scale-script
++  (ert-resource-file "monitor-scale.ps1")
++  "A script that moves a frame to a monitor with another scale.
++No such monitor is necessary: the script sends the message of Windows.")
++
++(defun test-windows-write-frame-sizes (script output)
++  "Write the sizes of the selected frame to OUTPUT, and kill Emacs.
++There are three: at the present scale, half as large again, and back.
++SCRIPT has the value of `test-windows-scale-script'."
++  ;; End also after an error.
++  (run-at-time 60 nil #'kill-emacs)
++  (let (sizes)
++    (dolist (scales '(nil ("100" "150") ("150" "100")))
++      (when scales
++        (apply #'call-process "powershell" nil nil nil "-NoProfile"
++               "-ExecutionPolicy" "Bypass" "-File" script
++               (frame-parameter nil 'window-id) scales))
++      ;; Unlike `sit-for', this handles the event of the new scale.
++      (let ((end (+ (float-time) 1)))
++        (while (< (float-time) end)
++          (read-event nil nil 0.1)
++          (redisplay)))
++      (push (list (frame-width) (frame-height) (frame-char-height)
++                  (frame-native-width) (window-scroll-bar-width))
++            sizes))
++    (write-region (prin1-to-string (nreverse sizes)) nil output)
++    (kill-emacs)))
++
++(ert-deftest test-windows-monitor-scale ()
++  "A frame that comes to another monitor gets larger, with the same text."
++  (skip-unless (and (eq system-type 'windows-nt)
++                    (executable-find "powershell")))
++  (ert-with-temp-file output
++    (let ((w32-start-process-show-window t))
++      (call-process (expand-file-name invocation-name invocation-directory)
++                    nil nil nil "-Q" "-l"
++                    (symbol-file #'test-windows-write-frame-sizes 'defun)
++                    "--eval"
++                    (format "(test-windows-write-frame-sizes %S %S)"
++                            test-windows-scale-script output)))
++    (pcase-let* ((`(,first ,larger ,last)
++                  (read (with-temp-buffer
++                          (insert-file-contents output)
++                          (buffer-string))))
++                 (ratios (cl-mapcar (lambda (a b) (/ b 1.0 a)) first larger)))
++      (ert-info ((format "%S, %S, %S" first larger last))
++        ;; Columns and lines
++        (should (< 0.9 (nth 0 ratios) 1.1))
++        (should (< 0.9 (nth 1 ratios) 1.1))
++        ;; The text, the frame and the scroll bar
++        (should (< 1.35 (nth 2 ratios) 1.65))
++        (should (< 1.45 (nth 3 ratios) 1.55))
++        (should (< 1.35 (nth 4 ratios) 1.65))
++        (should (equal (take 3 first) (take 3 last)))))))
++
+ (provide 'test-windows)
+ 
+ ;;; test-windows.el ends here

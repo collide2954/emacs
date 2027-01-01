@@ -16,3 +16,5 @@
 0245-Use-the-tools-that-come-with-Emacs-on-MS-Windows.patch
 0246-Keep-the-settings-beside-the-program-on-MS-Windows-i.patch
 0247-Let-a-copy-of-runemacs.exe-start-Emacs-from-its-top-.patch
+0248-Show-sharp-text-on-each-monitor-on-MS-Windows.patch
+0249-Notice-changes-of-the-monitors-on-MS-Windows.patch
