@@ -1,0 +1,168 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Brett Gilio <194427610+collide2954@users.noreply.github.com>
+Date: Fri, 1 Jan 2027 11:37:26 +0000
+Subject: [PATCH] Do not draw an unchanged scroll bar again on MS-Windows
+
+Each redisplay of a window set the position of the handle and showed the
+scroll bar again.  Windows then drew all of it, and both calls waited
+for another thread.  This took more than half of the time of a key in a
+small buffer.
+
+* src/w32term.h (struct scroll_bar): New members 'handle_size' and
+'handle_position'.
+* src/w32term.c (w32_set_scroll_bar_thumb): Do nothing if the handle
+keeps its size and position.
+(w32_scroll_bar_create, w32_set_vertical_scroll_bar)
+(w32_scroll_bar_handle_click): Forget the size of the handle.
+(w32_set_vertical_scroll_bar, w32_set_horizontal_scroll_bar): Show the
+scroll bar only if it is hidden.
+* test/misc/test-windows.el (test-windows-write-scroll-bar)
+(test-windows-scroll-bar): New function and test.
+
+diff --git a/src/w32term.c b/src/w32term.c
+index 6712f08..6d4b707 100644
+--- a/src/w32term.c
++++ b/src/w32term.c
+@@ -4188,6 +4188,13 @@ w32_set_scroll_bar_thumb (struct scroll_bar *bar,
+ 
+   sb_page = max (sb_page, VERTICAL_SCROLL_BAR_MIN_HANDLE);
+ 
++  /* Both are in pixels, so most keys do not change them.  Windows would
++     draw the whole scroll bar again anyway, in another thread.  */
++  if (sb_page == bar->handle_size && sb_pos == bar->handle_position)
++    return;
++  bar->handle_size = sb_page;
++  bar->handle_position = sb_pos;
++
+   block_input ();
+ 
+   si.cbSize = sizeof (si);
+@@ -4336,6 +4343,7 @@ w32_scroll_bar_create (struct window *w, int left, int top,
+   bar->end = 0;
+   bar->dragging = 0;
+   bar->horizontal = horizontal;
++  bar->handle_size = -1;
+ 
+   /* Requires geometry to be set before call to create the real window */
+ 
+@@ -4448,8 +4456,10 @@ w32_set_vertical_scroll_bar (struct window *w,
+ 	  && bar->width == width
+ 	  && bar->height == height)
+         {
+-          /* Redraw after clear_frame. */
+-          if (!my_show_window (f, hwnd, SW_NORMAL))
++          /* Redraw after clear_frame.  Ask first, because the message
++	     waits for another thread.  */
++          if (!IsWindowVisible (hwnd)
++	      && !my_show_window (f, hwnd, SW_NORMAL))
+             InvalidateRect (hwnd, NULL, FALSE);
+         }
+       else
+@@ -4482,6 +4492,7 @@ w32_set_vertical_scroll_bar (struct window *w,
+ 	    + VERTICAL_SCROLL_BAR_MIN_HANDLE;
+ 
+ 	  SetScrollInfo (hwnd, SB_CTL, &si, FALSE);
++	  bar->handle_size = -1;
+ 
+           my_show_window (f, hwnd, SW_NORMAL);
+           /* InvalidateRect (w, NULL, FALSE);  */
+@@ -4550,8 +4561,10 @@ w32_set_horizontal_scroll_bar (struct window *w,
+       if (bar->left == left && bar->top == top
+ 	  && bar->width == width && bar->height == height)
+         {
+-          /* Redraw after clear_frame. */
+-          if (!my_show_window (f, hwnd, SW_NORMAL))
++          /* Redraw after clear_frame.  Ask first, because the message
++	     waits for another thread.  */
++          if (!IsWindowVisible (hwnd)
++	      && !my_show_window (f, hwnd, SW_NORMAL))
+             InvalidateRect (hwnd, NULL, FALSE);
+         }
+       else
+@@ -4766,6 +4779,9 @@ w32_scroll_bar_handle_click (struct scroll_bar *bar, W32Msg *msg,
+   if (! WINDOWP (bar->window))
+     emacs_abort ();
+ 
++  /* The user may have moved the handle.  */
++  bar->handle_size = -1;
++
+   emacs_event->kind = SCROLL_BAR_CLICK_EVENT;
+   emacs_event->code = 0;
+   /* not really meaningful to distinguish up/down */
+diff --git a/src/w32term.h b/src/w32term.h
+index 56add9e..19936a6 100644
+--- a/src/w32term.h
++++ b/src/w32term.h
+@@ -522,6 +522,11 @@ struct scroll_bar {
+      frame.  */
+   int top, left, width, height;
+ 
++  /* The size and position of the handle of a vertical scroll bar that
++     Windows last got from redisplay.  The size is -1 if they may have
++     changed since.  */
++  int handle_size, handle_position;
++
+   /* The starting and ending positions of the handle, relative to the
+      handle area (i.e. zero is the top position, not
+      SCROLL_BAR_TOP_BORDER).  If they're equal, that means the handle
+diff --git a/test/misc/test-windows.el b/test/misc/test-windows.el
+index 1e6f04b..ba881e2 100644
+--- a/test/misc/test-windows.el
++++ b/test/misc/test-windows.el
+@@ -1012,6 +1012,56 @@ menu bar the user has then opened.  Then kill Emacs."
+     (should (= new 0))
+     (should (> opened 0))))
+ 
++;; Windows draws the scroll bar only if its handle moves.
++
++(defun test-windows-write-scroll-bar (output)
++  "Write pairs of pictures with an old and a new scroll bar to OUTPUT."
++  (set-frame-size nil 40 20)
++  (switch-to-buffer "scroll bar")
++  (setq cursor-type nil mode-line-format nil)
++  (sit-for 0.5)
++  (let* ((file (make-temp-file "picture" nil ".bmp"))
++         (picture (lambda ()
++                    (redisplay t)
++                    (sit-for 0.1)
++                    (w32-export-frame nil file 'bmp)
++                    (with-temp-buffer
++                      (set-buffer-multibyte nil)
++                      (insert-file-contents-literally file)
++                      (md5 (current-buffer)))))
++         pairs)
++    (dolist (edit (list (lambda () (insert "a"))
++                        (lambda () (dotimes (i 200) (insert (format "%d\n" i))))
++                        (lambda () (goto-char (point-min)))
++                        (lambda () (insert "b"))
++                        (lambda () (scroll-up 50))
++                        (lambda () (set-frame-height nil 15))
++                        (lambda () (goto-char (point-max)))
++                        (lambda () (delete-region 100 (point-max)))
++                        (lambda () (set-frame-height nil 20))
++                        (lambda () (erase-buffer))))
++      (funcall edit)
++      (dotimes (_ 3) (redisplay t))
++      (let ((old (funcall picture)))
++        (modify-frame-parameters nil '((vertical-scroll-bars)))
++        (let ((none (funcall picture)))
++          (modify-frame-parameters nil '((vertical-scroll-bars . right)))
++          (push (list old (funcall picture) none) pairs))))
++    (delete-file file)
++    (write-region (prin1-to-string (nreverse pairs)) nil output)
++    (set-buffer-modified-p nil)
++    (kill-emacs)))
++
++(ert-deftest test-windows-scroll-bar ()
++  "The scroll bar is the same as one that was just made."
++  (skip-unless (eq system-type 'windows-nt))
++  (let ((pairs (test-windows-call-in-window 'test-windows-write-scroll-bar)))
++    (should (= (length pairs) 10))
++    (should-not (seq-remove (lambda (pair) (equal (nth 0 pair) (nth 1 pair)))
++                            pairs))
++    (should-not (seq-filter (lambda (pair) (equal (nth 0 pair) (nth 2 pair)))
++                            pairs))))
++
+ ;; Emacs reads XPM images itself, without libXpm.
+ 
+ (defun test-windows-xpm (width none blue &optional declaration)
