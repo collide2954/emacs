@@ -32,7 +32,6 @@
 0261-Do-not-lay-out-a-window-twice-because-of-its-scroll-.patch
 0262-Copy-only-what-has-changed-to-the-window-on-MS-Windo.patch
 0263-Remember-the-sizes-of-glyphs-with-DirectWrite-on-MS-.patch
-0264-Look-for-colors-only-in-the-fonts-that-have-them-on-.patch
-0265-Keep-the-default-fontset-in-the-dump-on-MS-Windows-t.patch
-0266-Do-not-look-for-a-missing-registry-key-thousands-of-.patch
-0267-Fill-in-the-menus-of-a-new-frame-only-when-they-open.patch
+0264-Keep-the-default-fontset-in-the-dump-on-MS-Windows-t.patch
+0265-Do-not-look-for-a-missing-registry-key-thousands-of-.patch
+0266-Fill-in-the-menus-of-a-new-frame-only-when-they-open.patch

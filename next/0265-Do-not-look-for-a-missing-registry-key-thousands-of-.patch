@@ -1,0 +1,93 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Brett Gilio <194427610+collide2954@users.noreply.github.com>
+Date: Fri, 1 Jan 2027 10:18:03 +0000
+Subject: [PATCH] Do not look for a missing registry key thousands of times
+
+Each new frame on MS-Windows asks for all attributes of all faces in the
+registry, even if the key of Emacs does not exist.
+
+* src/w32reg.c (w32_get_string_resource_1): If the key does not exist,
+do not look for it again for a second.
+* test/misc/test-windows.el (test-windows-write-resources)
+(test-windows-resources-in-registry): New function and test.
+
+diff --git a/src/w32reg.c b/src/w32reg.c
+index 36db5d1..bd38022 100644
+--- a/src/w32reg.c
++++ b/src/w32reg.c
+@@ -85,6 +85,16 @@ w32_get_string_resource_1 (const char *name, const char *class, DWORD dwexptype)
+   BOOL ok = FALSE;
+   HKEY hive = HKEY_CURRENT_USER;
+ 
++  /* A new frame asks for some thousand resources, and most users have none
++     in the registry.  So if the key does not exist, do not look for it
++     again for a second.  */
++  static bool key_missing;
++  static DWORD key_missing_time;
++  bool key_found = false;
++
++  if (key_missing && GetTickCount () - key_missing_time < 1000)
++    return w32_get_rdb_resource (SYSTEM_DEFAULT_RESOURCES, name);
++
+  trykey:
+ 
+   block_input ();
+@@ -96,6 +106,7 @@ w32_get_string_resource_1 (const char *name, const char *class, DWORD dwexptype)
+     {
+       const char *keyname;
+ 
++      key_found = true;
+       if (RegQueryValueEx (hrootkey, name, NULL, &dwType, NULL, &cbData) == ERROR_SUCCESS
+ 	  && dwType == dwexptype)
+ 	{
+@@ -133,6 +144,9 @@ w32_get_string_resource_1 (const char *name, const char *class, DWORD dwexptype)
+ 	  goto trykey;
+ 	}
+ 
++      key_missing = !key_found;
++      key_missing_time = GetTickCount ();
++
+       /* Check if there are Windows specific defaults defined.  */
+       return w32_get_rdb_resource (SYSTEM_DEFAULT_RESOURCES, name);
+     }
+diff --git a/test/misc/test-windows.el b/test/misc/test-windows.el
+index e2f98d1..1d46268 100644
+--- a/test/misc/test-windows.el
++++ b/test/misc/test-windows.el
+@@ -945,4 +945,36 @@ the second and the last letter.  Then kill Emacs."
+                               (< (nth 4 line) (* 0.7 (nth 3 line))))
+                             lines))))
+ 
++;; Emacs looks for X resources in the registry, but not for each one again
++;; if the key does not exist.
++(defun test-windows-write-resources (output)
++  "Write the values of a resource to OUTPUT, before and after it is set.
++Then kill Emacs."
++  (run-at-time 60 nil #'kill-emacs)
++  (let* ((key "HKCU\\SOFTWARE\\GNU\\Emacs")
++         (inhibit-x-resources nil)     ; The option -Q sets it.
++         (get (lambda ()
++                (x-get-resource "testWindows" "TestWindows")))
++         (values (list (funcall get))))
++    (unwind-protect
++        (progn
++          (call-process "reg" nil nil nil "add" key "/f"
++                        "/v" (concat x-resource-name ".testWindows")
++                        "/d" "found")
++          (sleep-for 1.1)
++          (push (funcall get) values))
++      (call-process "reg" nil nil nil "delete" key "/f"))
++    (push (funcall get) values)
++    (write-region (prin1-to-string (nreverse values)) nil output)
++    (kill-emacs)))
++
++(ert-deftest test-windows-resources-in-registry ()
++  "Emacs finds a resource in the registry, also if the key is new."
++  (skip-unless (eq system-type 'windows-nt))
++  ;; Do not touch the settings of a user who has some.
++  (skip-unless (not (eql 0 (call-process "reg" nil nil nil "query"
++                                         "HKCU\\SOFTWARE\\GNU\\Emacs"))))
++  (should (equal (test-windows-call-in-window 'test-windows-write-resources)
++                 '(nil "found" nil))))
++
+ ;;; test-windows.el ends here
