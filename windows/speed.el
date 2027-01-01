@@ -159,6 +159,16 @@ DIRECT non-nil means to draw without the second buffer."
        ("type 300 characters in one line, 600 x 400, direct" ,(speed-type-form 600 400 t))
        ("type 300 characters in one line, 3700 x 2000" ,(speed-type-form 3700 2000 nil))
        ("type 300 characters in one line, 3700 x 2000, direct" ,(speed-type-form 3700 2000 t))
+       ("type 300 characters, without DirectWrite"
+        (progn (setq w32-inhibit-dwrite t)
+               (redraw-display) (redisplay t)
+               (goto-char (point-min)) (forward-line 20) (end-of-line)
+               (benchmark-elapse
+                 (dotimes (_ 300) (insert "x") (redisplay t)))))
+       ("draw the window again 100 times, without DirectWrite"
+        (progn (setq w32-inhibit-dwrite t)
+               (benchmark-elapse
+                 (dotimes (_ 100) (redraw-display) (redisplay t)))))
        ("draw the window again 100 times"
         (benchmark-elapse (dotimes (_ 100) (redraw-display) (redisplay t))))))
   (princ (format "%9.1f  %s\n"
