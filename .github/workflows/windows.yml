@@ -37,7 +37,10 @@ jobs:
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
       - name: Build without native Lisp
         run: |
-          [ "$PLAIN" != true ] || truncate --size=0 patches/series next/series
+          if [ "$PLAIN" = true ]; then
+            rm patches/*.patch next/*.patch
+            truncate --size=0 patches/series next/series
+          fi
           ./windows/build.sh --next --quick
       - name: Check the folder
         if: ${{ !inputs.plain }}
