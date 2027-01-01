@@ -2,8 +2,10 @@
 
 ;; speed.el loads this, and compare.ps1 runs it alone:
 ;;   emacs.exe -Q --batch -l speed-window.el
-;; Each line has the shorter time of two runs, in milliseconds.  This Emacs has
-;; no window, so it starts others.
+;; Each line has the shorter time of two runs, or the shortest of five for a
+;; start, in milliseconds.  This Emacs has no window, so it starts others.
+
+(require 'benchmark)
 
 (defun speed-in-window (code)
   "Run CODE in a new Emacs with a window, and return the milliseconds that it reports.
@@ -85,3 +87,25 @@ DIRECT non-nil means to draw without the second buffer."
         (benchmark-elapse (dotimes (_ 100) (redraw-display) (redisplay t))))))
   (princ (format "%9.1f  %s\n"
                  (min (speed-in-window code) (speed-in-window code)) what)))
+
+(let ((w32-start-process-show-window t)
+      (emacs (expand-file-name invocation-name invocation-directory))
+      (empty (make-temp-file "settings" t)))
+  ;; The option -Q leaves out the registry, so start with an empty folder.
+  (pcase-dolist
+      (`(,what . ,args)
+       `(("start Emacs with a window"
+          ,(concat "--init-directory=" empty) "--eval" "(kill-emacs)")
+         ("start Emacs without a window" "-Q" "--batch")
+         ("start Emacs with a window and make 20 more"
+          ,(concat "--init-directory=" empty) "--eval"
+          "(progn (dotimes (_ 20) (make-frame)) (kill-emacs))")))
+    (princ (format "%9.1f  %s\n"
+                   (* 1000 (seq-min
+                            (mapcar (lambda (_)
+                                      (benchmark-elapse
+                                        (apply #'call-process emacs nil nil nil
+                                               args)))
+                                    (number-sequence 1 5))))
+                   what)))
+  (delete-directory empty t))

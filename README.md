@@ -85,7 +85,7 @@ zip for 30 days. The zip needs no installation: unpack it into any folder, and s
 Emacs itself fails some of its tests on Windows. To find out which, start the workflow by hand with the input `plain`. It
 then only runs the tests, without the patches, except for the one that lets Emacs find the library of tree-sitter.
 
-The computers of GitHub differ in speed, so the times of two runs cannot be compared. To find out if a patch makes drawing
+The computers of GitHub differ in speed, so the times of two runs cannot be compared. To find out if a patch makes drawing or the start
 faster, start the workflow with the input `compare` and the numbers of two or more runs that have a zip. It then measures
 these zips in turns on one computer.
 
