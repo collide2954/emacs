@@ -1,4 +1,4 @@
-# build.sh sets emacs_version and patch_count.
+# build.sh sets emacs_version and patch_count, and writes the files `series` and `requires`.
 # The binary keeps its symbols, so that a debugger can read a crash.
 %global debug_package %{nil}
 %global __os_install_post %{nil}
@@ -43,6 +43,7 @@ Requires:       libtree-sitter-rust
 Requires:       libtree-sitter-toml
 Requires:       libtree-sitter-typescript
 Requires:       libtree-sitter-yaml
+%include %{_sourcedir}/requires
 Provides:       emacs(bin) = %{epoch}:%{version}-%{release}
 # The packages of Fedora install the same files.
 Conflicts:      emacs-common

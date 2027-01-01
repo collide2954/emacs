@@ -8,7 +8,7 @@ This branch has a series of patches and no source of Emacs. A script applies the
 | `release` | The tag of the release and its commit |
 | `patches/*.patch` | One change in each file, with its author |
 | `patches/series` | The order of the patches |
-| `next` | Only while a package is in work: the patches for the one after it, with their own `series` |
+| `next` | Patches that are not in the package yet, with their own `series`. The option `--next` adds them |
 | `release.sh` | Checks the tag of the release and the list of patches |
 | `source.sh` | Writes the release into a new folder and applies the series |
 | `packaging` | The build and the test of the RPM package |
@@ -43,6 +43,8 @@ also downloads the packages of the build image.
    rpm-ostree install ./packaging/out/emacs-*.rpm
    ```
 
+The package gets the patches in `patches`, and only those. The next section describes how to add the newer ones.
+
 To replace an installed build, run this command instead:
 
 ```bash
@@ -52,10 +54,28 @@ rpm-ostree install --uninstall emacs ./packaging/out/emacs-*.rpm
 `rpm-ostree upgrade` does not update this package, because no RPM repository has it. If a build is broken, run
 `rpm-ostree rollback` and restart.
 
+## Try the next patches
+
+The folder `next` holds patches that wait for the package after the present one. They are newer and less tested. Each
+script leaves them out, unless its first argument is `--next`. Then it applies all of `patches`, and those in `next` on
+top:
+
+| Command | Result |
+|:--|:--|
+| `./packaging/build.sh --next` | The RPM with both series |
+| `./windows/build.sh --next` | The zip for Windows with both series |
+| `./source.sh --next FOLDER` | The source with both series, without a build |
+
+`./packaging/test.sh` and the commands to install the package stay the same. To return to the package without these
+patches, build it again without `--next`, and replace the installed one. The start screen of Emacs shows the number of
+patches, and a click on it opens the list.
+
+While no folder `next` exists, the option changes nothing.
+
 ## Build for Windows
 
-Each push that changes a patch or the folder `windows` starts the workflow `Windows` on GitHub. It builds Emacs with the
-patches of both series, runs the tests and keeps one zip for 30 days. The zip needs no installation: unpack it into any
+Each push that changes a patch or the folder `windows` starts the workflow `Windows` on GitHub. It builds Emacs with
+`--next`, because the patches for Windows are still in that folder, runs the tests and keeps one zip for 30 days. The zip needs no installation: unpack it into any
 folder, and start `Emacs.exe`. With a folder `data` beside `bin`, Emacs keeps the settings there.
 
 | File in `windows` | Content |
@@ -99,15 +119,15 @@ back at once. For the other parts, `source.sh` stops at one later patch, mostly 
 
 ## Take in the next patches
 
-`build.sh` ignores the folder `next`. `./source.sh --next FOLDER` applies both series, to test them together. When the
-present package is finished, move the files:
+When the present package is finished, move the files, so that a build without `--next` gets them too:
 
 ```bash
 git mv next/*.patch patches/
 ls patches/*.patch | sed 's#.*/##' >patches/series
 ```
 
-`next/requires` can list the Fedora packages that the new patches need. Add a `Requires:` line for each to
+`next/requires` can list the Fedora packages that the new patches need, one in each line, and `--next` adds them to the
+RPM. Add a `Requires:` line for each to
 `packaging/emacs.spec`, then delete the folder with `git rm next/series next/requires`.
 
 ## Move to a new release

@@ -2,14 +2,17 @@
 # Write the source of Emacs into a new folder: the untouched release, then each patch of the series.
 #   ./source.sh FOLDER            the patched source
 #   ./source.sh FOLDER --edit     the same as a Git repository, for work on a new patch
-#   ./source.sh --next FOLDER     also apply the patches for the package after this one
+#   ./source.sh --next FOLDER     the same with the patches in `next` on top, if there are any
 set -euo pipefail
 
 die() { echo "error: $*" >&2; exit 1; }
 
 here=$(cd "$(dirname "$0")" && pwd)
 series=("$here/patches")
-[ "${1:-}" != --next ] || { series+=("$here/next"); shift; }
+if [ "${1:-}" = --next ]; then
+  [ ! -d "$here/next" ] || series+=("$here/next")
+  shift
+fi
 [ $# -ge 1 ] && [ $# -le 2 ] && [ "${1#-}" = "$1" ] && [ "${2:---edit}" = --edit ] || die "usage: ./source.sh [--next] FOLDER [--edit]"
 [ ! -e "$1" ] || die "$1 exists"
 

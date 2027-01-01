@@ -1,13 +1,21 @@
 #!/usr/bin/env bash
-# Build the release and both series for Windows, as one zip in windows/out. Run it in the UCRT64 shell of MSYS2:
-#   ./windows/build.sh            the zip
-#   ./windows/build.sh --quick    the same without native Lisp, to test a patch
+# Build the release and the series for Windows, as one zip in windows/out. Run it in the UCRT64 shell of MSYS2:
+#   ./windows/build.sh                     the zip with the patches in `patches`
+#   ./windows/build.sh --next              the zip with those in `next` on top, if there are any
+#   ./windows/build.sh [--next] --quick    the same without native Lisp, to test a patch
 set -euo pipefail
 
 die() { echo "error: $*" >&2; exit 1; }
 
 here=$(cd "$(dirname "$0")" && pwd)
-[ $# -le 1 ] && [ "${1:---quick}" = --quick ] || die "usage: ./windows/build.sh [--quick]"
+folders=(patches)
+next=()
+if [ "${1:-}" = --next ]; then
+  next=(--next)
+  [ ! -d "$here/../next" ] || folders+=(next)
+  shift
+fi
+[ $# -le 1 ] && [ "${1:---quick}" = --quick ] || die "usage: ./windows/build.sh [--next] [--quick]"
 native=aot
 [ -z "${1:-}" ] || native=no
 [ "${MSYSTEM:-}" = UCRT64 ] || die "this is not the UCRT64 shell of MSYS2"
@@ -17,7 +25,7 @@ grep -v '^#' "$here/packages" | xargs pacman --sync --refresh --needed --noconfi
 
 read -r tag _ <release
 version=${tag#emacs-}
-patches=$(cat patches/series next/series 2>/dev/null | wc -l)
+patches=$(cat "${folders[@]/%//series}" | wc -l)
 name=emacs-$version-$patches.patched-windows-x86_64
 work=${WORK:-$(mktemp -d)}
 source=$work/source
@@ -25,14 +33,12 @@ root=$work/$name
 libraries=$MINGW_PREFIX/bin
 
 echo "==> Building $tag with $patches patches in $work"
-series=()
-[ ! -d next ] || series=(--next)
-./source.sh "${series[@]}" "$source"
+./source.sh "${next[@]}" "$source"
 # The start screen shows the number of patches, and this list behind it.
-for folder in patches next; do
-  [ ! -d $folder ] || while read -r patch; do
+for folder in "${folders[@]}"; do
+  while read -r patch; do
     git mailinfo /dev/null /dev/null <"$folder/$patch" | sed -n 's/^Subject: //p'
-  done <$folder/series
+  done <"$folder/series"
 done >"$source/etc/PATCHES"
 
 cd "$source"

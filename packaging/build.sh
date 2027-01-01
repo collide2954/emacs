@@ -1,20 +1,27 @@
 #!/usr/bin/env bash
-# Build the release and the series of the last commit as an RPM in packaging/out: ./packaging/build.sh [JOBS]
+# Build the release and the series of the last commit as an RPM in packaging/out:
+#   ./packaging/build.sh [JOBS]           with the patches in `patches`
+#   ./packaging/build.sh --next [JOBS]    with those in `next` on top, if there are any
 set -euo pipefail
 
 die() { echo "error: $*" >&2; exit 1; }
 
 here=$(cd "$(dirname "$0")" && pwd)
+folders=(patches)
+if [ "${1:-}" = --next ]; then
+  [ ! -d "$here/../next" ] || folders+=(next)
+  shift
+fi
 jobs=${1:-3}
 memory=${EMACS_BUILD_MEMORY:-4g}
-[[ $jobs =~ ^[1-9][0-9]*$ ]] || die "usage: ./packaging/build.sh [JOBS]"
+[[ $jobs =~ ^[1-9][0-9]*$ ]] && [ $# -le 1 ] || die "usage: ./packaging/build.sh [--next] [JOBS]"
 cd "$here/.."
 
 git diff --quiet HEAD || die "commit your changes first, because the RPM has only what is committed"
 ./release.sh
 read -r tag commit <release
 version=${tag#emacs-}
-patches=$(wc -l <patches/series)
+patches=$(cat "${folders[@]/%//series}" | wc -l)
 
 # Follow the log of the build: its stage, the elapsed time and the share of the Lisp files that are compiled.
 progress() {
@@ -64,7 +71,14 @@ trap cleanup EXIT
 mkdir "$work/in" "$work/top" "$work/rpm"
 # RPM gets the untouched release and the patch files, and applies them in the order of the series.
 git archive --prefix="emacs-$version/" --output="$work/in/emacs-$version.tar" "$commit"
-cp patches/series patches/*.patch "$here/emacs.spec" "$here/train.el" "$work/in/"
+cat "${folders[@]/%//series}" >"$work/in/series"
+# A folder can name the Fedora packages that its patches need, for the lines `Requires:` of emacs.spec.
+: >"$work/in/requires"
+for folder in "${folders[@]}"; do
+  cp "$folder"/*.patch "$work/in/"
+  [ ! -f "$folder/requires" ] || sed 's/^/Requires: /' "$folder/requires" >>"$work/in/requires"
+done
+cp "$here/emacs.spec" "$here/train.el" "$work/in/"
 
 # The container has no network, no capabilities and no view of the home folder. Its memory has a limit, and if
 # the computer runs short anyway, the kernel stops the build before other programs.

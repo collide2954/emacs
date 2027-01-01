@@ -30,7 +30,7 @@ jobs:
       - &checkout
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
       - name: Build without native Lisp
-        run: ./windows/build.sh --quick
+        run: ./windows/build.sh --next --quick
       - name: Check the folder
         run: CHECK_QUICK=1 /d/work/emacs-*/bin/emacs.exe -Q --batch -l windows/check.el
       - name: Run the tests
@@ -42,7 +42,7 @@ jobs:
       - *lines
       - *checkout
       - name: Build the zip
-        run: ./windows/build.sh
+        run: ./windows/build.sh --next
       - name: Keep the zip
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
