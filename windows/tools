@@ -6,6 +6,7 @@ cp
 cut
 diff
 diff3
+echo
 find
 gawk
 grep
