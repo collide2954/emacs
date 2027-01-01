@@ -32,3 +32,4 @@
 0261-Do-not-lay-out-a-window-twice-because-of-its-scroll-.patch
 0262-Copy-only-what-has-changed-to-the-window-on-MS-Windo.patch
 0263-Remember-the-sizes-of-glyphs-with-DirectWrite-on-MS-.patch
+0264-Look-for-colors-only-in-the-fonts-that-have-them-on-.patch

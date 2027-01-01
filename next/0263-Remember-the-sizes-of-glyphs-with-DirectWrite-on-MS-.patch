@@ -24,7 +24,7 @@ the memory if there is no bitmap.
 and tests.
 
 diff --git a/src/w32dwrite.c b/src/w32dwrite.c
-index 664a7fe..47f807e 100644
+index 664a7fe..57633ee 100644
 --- a/src/w32dwrite.c
 +++ b/src/w32dwrite.c
 @@ -220,7 +220,7 @@ typedef struct IDWriteFontFaceVtbl {
@@ -36,7 +36,7 @@ index 664a7fe..47f807e 100644
    EMACS_DWRITE_UNUSED (GetDesignGlyphMetrics);
  
    HRESULT (STDMETHODCALLTYPE *GetGlyphIndices)
-@@ -1142,12 +1142,32 @@ w32_dwrite_draw (HDC hdc, int x, int y, unsigned *glyphs, int len,
+@@ -1142,15 +1142,37 @@ w32_dwrite_draw (HDC hdc, int x, int y, unsigned *glyphs, int len,
    if (dwrite_font_face == NULL)
      return false;
  
@@ -73,8 +73,14 @@ index 664a7fe..47f807e 100644
 +	metrics.rbearing = glyph_metrics.rbearing;
      }
  
-   int left_margin = metrics.lbearing < 0 ? -metrics.lbearing : 0;
-@@ -1163,6 +1183,7 @@ w32_dwrite_draw (HDC hdc, int x, int y, unsigned *glyphs, int len,
+-  int left_margin = metrics.lbearing < 0 ? -metrics.lbearing : 0;
++  /* The first answer of DirectWrite for a glyph can differ by one pixel
++     from the later ones, so leave a pixel more.  */
++  int left_margin = 1 + (metrics.lbearing < 0 ? -metrics.lbearing : 0);
+ 
+   int bitmap_width = left_margin + metrics.width + metrics.rbearing;
+   int bitmap_height = font->ascent + font->descent;
+@@ -1163,6 +1185,7 @@ w32_dwrite_draw (HDC hdc, int x, int y, unsigned *glyphs, int len,
    if (bitmap_render_target == NULL)
      {
        direct_write_available = false;
@@ -82,7 +88,7 @@ index 664a7fe..47f807e 100644
        return false;
      }
  
-@@ -1173,25 +1194,6 @@ w32_dwrite_draw (HDC hdc, int x, int y, unsigned *glyphs, int len,
+@@ -1173,25 +1196,6 @@ w32_dwrite_draw (HDC hdc, int x, int y, unsigned *glyphs, int len,
    /* Copy the background pixel to the render target bitmap.  */
    BitBlt (text_dc, 0, 0, bitmap_width, bitmap_height, hdc, x - left_margin, y, SRCCOPY);
  
@@ -166,10 +172,10 @@ index e125dbf..8a7096a 100644
  
  #define W32METRIC_NO_ATTEMPT 0
 diff --git a/test/misc/test-windows.el b/test/misc/test-windows.el
-index 429d406..7db40d7 100644
+index 042b625..e2f98d1 100644
 --- a/test/misc/test-windows.el
 +++ b/test/misc/test-windows.el
-@@ -824,4 +824,121 @@ SEED, COUNT and DIRECT are its arguments."
+@@ -826,4 +826,123 @@ SEED, COUNT and DIRECT are its arguments."
      ;; Each element has the number of the picture, the edit and the strips.
      (should-not (nreverse different))))
  
@@ -204,6 +210,8 @@ index 429d406..7db40d7 100644
 +(ert-deftest test-windows-glyph-sizes ()
 +  "The sizes of glyphs follow `w32-inhibit-dwrite', and stay the same."
 +  (skip-unless (eq system-type 'windows-nt))
++  ;; The first answer of Windows for a few glyphs differs from the later ones.
++  (test-windows-call-in-window 'test-windows-write-glyphs nil)
 +  (pcase-let ((`(,with ,again ,without ,with-again)
 +               (test-windows-call-in-window 'test-windows-write-glyphs nil)))
 +    (should (car with))

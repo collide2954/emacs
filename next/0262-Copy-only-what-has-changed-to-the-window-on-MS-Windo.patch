@@ -27,10 +27,10 @@ paint the window.
 (test-windows-copy-only-changes): New test.
 
 diff --git a/src/w32term.c b/src/w32term.c
-index 023957d..cdb8463 100644
+index 023957d..6712f08 100644
 --- a/src/w32term.c
 +++ b/src/w32term.c
-@@ -312,8 +312,57 @@ XGetGCValues (void *ignore, XGCValues *gc,
+@@ -312,8 +312,65 @@ XGetGCValues (void *ignore, XGCValues *gc,
  }
  #endif
  
@@ -49,6 +49,14 @@ index 023957d..cdb8463 100644
 +{
 +  RECT rect, *best = NULL;
 +  long long best_growth = 0;
++
++  /* If all has changed, as for a garbaged frame, the rest does not matter.
++     The question to GDI would take longer than the answer saves.  */
++  if (output->paint_buffer_n_changes > 0
++      && w32_rect_area (&output->paint_buffer_changes[0])
++	 >= (long long) output->paint_buffer_width * output->paint_buffer_height)
++    return;
++
 +  UINT bounds = GetBoundsRect (output->paint_dc, &rect, DCB_RESET) & DCB_SET;
 +
 +  if (bounds == DCB_RESET)
@@ -89,7 +97,7 @@ index 023957d..cdb8463 100644
  {
    struct w32_output *output;
    HDC raw_dc;
-@@ -332,11 +381,23 @@ w32_show_back_buffer (struct frame *f)
+@@ -332,11 +389,24 @@ w32_show_back_buffer (struct frame *f)
        if (!raw_dc)
  	emacs_abort ();
  
@@ -113,10 +121,11 @@ index 023957d..cdb8463 100644
        ReleaseDC (output->window_desc, raw_dc);
  
 +      output->paint_buffer_n_changes = 0;
++      SetBoundsRect (output->paint_dc, NULL, DCB_RESET);
        output->paint_buffer_dirty = 0;
      }
  
-@@ -364,6 +425,7 @@ w32_release_paint_buffer (struct frame *f)
+@@ -364,6 +434,7 @@ w32_release_paint_buffer (struct frame *f)
        FRAME_OUTPUT_DATA (f)->paint_buffer = NULL;
        FRAME_OUTPUT_DATA (f)->paint_dc = NULL;
        FRAME_OUTPUT_DATA (f)->paint_buffer_handle = NULL;
@@ -124,7 +133,7 @@ index 023957d..cdb8463 100644
      }
    leave_crit ();
  }
-@@ -796,14 +858,14 @@ w32_frame_up_to_date (struct frame *f)
+@@ -796,14 +867,14 @@ w32_frame_up_to_date (struct frame *f)
  
    if (!buffer_flipping_blocked_p ()
        && FRAME_OUTPUT_DATA (f)->paint_buffer_dirty)
@@ -141,7 +150,7 @@ index 023957d..cdb8463 100644
  }
  
  /* Flip buffers on F if drawing has happened.  This function is not
-@@ -817,7 +879,7 @@ w32_flip_buffers_if_dirty (struct frame *f)
+@@ -817,7 +888,7 @@ w32_flip_buffers_if_dirty (struct frame *f)
        && FRAME_OUTPUT_DATA (f)->paint_buffer
        && FRAME_OUTPUT_DATA (f)->paint_buffer_dirty
        && !f->garbaged && !buffer_flipping_blocked_p ())
@@ -150,7 +159,7 @@ index 023957d..cdb8463 100644
  }
  
  /* Draw truncation mark bitmaps, continuation mark bitmaps, overlay
-@@ -2128,6 +2190,14 @@ w32_draw_image_foreground (struct glyph_string *s)
+@@ -2128,6 +2199,14 @@ w32_draw_image_foreground (struct glyph_string *s)
  						  UnitPixel,
  						  NULL, NULL, NULL);
  			  GdipDisposeImage (gp_bitmap);
@@ -165,7 +174,7 @@ index 023957d..cdb8463 100644
  			}
  		      DeleteObject (copy);
  		      GdipDeleteGraphics (graphics);
-@@ -5216,7 +5286,7 @@ w32_read_socket (struct terminal *terminal,
+@@ -5216,7 +5295,7 @@ w32_read_socket (struct terminal *terminal,
  		      w32_clear_under_internal_border (f);
  		    }
  		  else
@@ -174,7 +183,7 @@ index 023957d..cdb8463 100644
  		}
  	    }
  	  break;
-@@ -6393,7 +6463,7 @@ w32_read_socket (struct terminal *terminal,
+@@ -6393,7 +6472,7 @@ w32_read_socket (struct terminal *terminal,
        if (f && !w32_disable_double_buffering
  	  && FRAME_OUTPUT_DATA (f)->paint_buffer_dirty
  	  && !f->garbaged && !ignore_dirty_back_buffer)
@@ -248,10 +257,10 @@ index df3d42c..94ddfa3 100644
    leave_crit ();
  
 diff --git a/test/misc/test-windows.el b/test/misc/test-windows.el
-index ff76a83..429d406 100644
+index ff76a83..042b625 100644
 --- a/test/misc/test-windows.el
 +++ b/test/misc/test-windows.el
-@@ -718,4 +718,110 @@ Return its output."
+@@ -718,4 +718,112 @@ Return its output."
  
  (provide 'test-windows)
  
@@ -346,6 +355,8 @@ index ff76a83..429d406 100644
 +(ert-deftest test-windows-copy-only-changes ()
 +  "The window shows all that Emacs draws, although it copies only the changes."
 +  (skip-unless (eq system-type 'windows-nt))
++  ;; Windows draws some pixels of a few letters differently the first time.
++  (test-windows-pictures "copy" 80 nil)
 +  (let ((pictures (test-windows-pictures "copy" 80 nil))
 +        (direct (test-windows-pictures "copy" 80 t))
 +        different)
