@@ -104,7 +104,7 @@ follower=
   { tail -n 40 "$work/build.log"; cp "$work/build.log" /var/tmp/emacs-build.log
     die "the build failed. The log is /var/tmp/emacs-build.log"; }
 
-rpm=$(cd "$work/rpm/x86_64" && echo emacs-*.rpm)
+rpm=$(cd "$work/rpm/x86_64" && echo emacs-collide-*.rpm)
 [ -f "$work/rpm/x86_64/$rpm" ] || die "expected one RPM and got: $rpm"
 mkdir -p "$here/out"
 rm -f "$here/out"/emacs-*.rpm # the previous build

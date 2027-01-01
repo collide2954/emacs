@@ -6,7 +6,7 @@
 %global _lto_cflags %{nil}
 %global native_lisp %{_libdir}/emacs/%{version}/native-lisp
 
-Name:           emacs
+Name:           emacs-collide
 Epoch:          1
 Version:        %{emacs_version}
 Release:        %{patch_count}.patched%{?dist}
@@ -45,7 +45,8 @@ Requires:       libtree-sitter-typescript
 Requires:       libtree-sitter-yaml
 %include %{_sourcedir}/requires
 Provides:       emacs(bin) = %{epoch}:%{version}-%{release}
-# The packages of Fedora install the same files.
+# The packages of Fedora install the same files, so only one Emacs can be on a computer.
+Conflicts:      emacs
 Conflicts:      emacs-common
 Conflicts:      emacs-devel
 Conflicts:      emacsclient
@@ -58,7 +59,7 @@ Wayland, and its Lisp files are compiled to native code.
 %include %{_sourcedir}/series
 
 %prep
-%autosetup -p1
+%autosetup -n emacs-%{version} -p1
 # The start screen shows the number of patches, and this list behind it.
 while read -r name; do
     git mailinfo /dev/null /dev/null <"%{_sourcedir}/$name" | sed -n 's/^Subject: //p'

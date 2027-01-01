@@ -40,19 +40,22 @@ also downloads the packages of the build image.
 3. Install it on the computer, then restart:
 
    ```bash
-   rpm-ostree install ./packaging/out/emacs-*.rpm
+   rpm-ostree install ./packaging/out/emacs-collide-*.rpm
    ```
+
+   The package has the name `emacs-collide`, because it is not the Emacs of Fedora. It conflicts with the package `emacs`,
+   so only one of them can be installed.
 
 The package gets the patches in `patches`, and only those. The next section describes how to add the newer ones.
 
 To replace an installed build, run this command instead:
 
 ```bash
-rpm-ostree install --uninstall emacs ./packaging/out/emacs-*.rpm
+rpm-ostree install --uninstall emacs-collide ./packaging/out/emacs-collide-*.rpm
 ```
 
-`rpm-ostree upgrade` does not update this package, because no RPM repository has it. If a build is broken, run
-`rpm-ostree rollback` and restart.
+`rpm-ostree upgrade` does not update a package that you built yourself. If a build is broken, run `rpm-ostree rollback` and
+restart.
 
 ## Try the next patches
 

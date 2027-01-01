@@ -5,7 +5,7 @@ set -euo pipefail
 die() { echo "error: $*" >&2; exit 1; }
 
 here=$(cd "$(dirname "$0")" && pwd)
-rpm=$(cd "$here/out" 2>/dev/null && echo emacs-*.rpm)
+rpm=$(cd "$here/out" 2>/dev/null && echo emacs-collide-*.rpm)
 [ -f "$here/out/$rpm" ] || die "no RPM in packaging/out. Run: ./packaging/build.sh"
 
 context=$(mktemp -d -p /var/tmp)
