@@ -80,7 +80,7 @@ jobs:
           name: test-logs
           path: |
             D:/work/source/check.log
-            D:/work/source/test/**/*.log
+            D:/work/source/test/**/*.log*
           retention-days: 30
   zip:
     if: ${{ !inputs.plain && !inputs.compare && !inputs.lisp }}

@@ -101,7 +101,7 @@ the files that the code writes to the folder in the environment variable `OUT`.
 | `packages` | The packages of MSYS2 that the build needs |
 | `grammars` | The grammars for tree-sitter, each with its commit |
 | `tools` | The programs in the zip for commands that call them, such as `grep` |
-| `test.sh`, `known-failures` | The run of the tests, and those that GNU Emacs itself fails on Windows |
+| `test.sh`, `known-failures` | The run of the tests, and those that GNU Emacs itself fails on Windows. After any other failure, the file with that test runs once more, alone |
 | `check.ps1`, `check.el` | The check of the unpacked zip |
 | `speed.el`, `speed-window.el` | The measurement of what is slow on Windows, and its part that draws |
 | `compare.ps1` | The measurement of several zips on one computer |

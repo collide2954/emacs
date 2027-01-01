@@ -1,0 +1,249 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Brett Gilio <194427610+collide2954@users.noreply.github.com>
+Date: Fri, 1 Jan 2027 18:48:09 +0000
+Subject: [PATCH] Open the files of the start ahead on MS-Windows
+
+A virus scanner checks each library when a program opens it for the
+first time, and again after the scanner got new signatures.  Emacs loads
+more than 100 libraries at start, one after the other, and waited for
+each check.  Now threads open the same files at the same time, and the
+start does not wait for them.
+
+* src/w32.c (struct files_ahead, open_files_thread)
+(w32_open_files_ahead): New.
+* src/w32.h (w32_open_files_ahead): Declare it.
+* src/pdumper.c (dump_open_eln_files_ahead): New function.
+(pdumper_load): Call it before the relocations that load *.eln files.
+* doc/emacs/msdos.texi (Windows Startup): Explain why the first start
+takes longer.
+* test/misc/test-windows.el (test-windows-start-and-end-at-once): New
+test.
+
+diff --git a/doc/emacs/msdos.texi b/doc/emacs/msdos.texi
+index d10daff..732b8f3 100644
+--- a/doc/emacs/msdos.texi
++++ b/doc/emacs/msdos.texi
+@@ -157,6 +157,14 @@ create a GUI frame if the server runs in a GUI session, or a text-mode
+ frame when the session runs in text mode in a @dfn{Command Prompt}
+ window.  @xref{emacsclient Options}.
+ 
++@cindex virus scanner, and the start of Emacs on MS-Windows
++@cindex slow start of Emacs on MS-Windows
++  A virus scanner checks the programs and libraries of Emacs when Emacs
++opens them for the first time, and again after the scanner got new
++signatures.  The start that follows takes longer than the later ones.
++Emacs opens many of these files at the same time, in the background, so
++that the scanner can check more than one of them at once.
++
+ @node Text and Binary
+ @section Text Files and Binary Files
+ @cindex text and binary files on MS-DOS/MS-Windows
+diff --git a/src/pdumper.c b/src/pdumper.c
+index 7415ba7..36ed456 100644
+--- a/src/pdumper.c
++++ b/src/pdumper.c
+@@ -46,6 +46,11 @@ along with GNU Emacs.  If not, see <https://www.gnu.org/licenses/>.  */
+ #include "bignum.h"
+ #include "treesit.h"
+ 
++#ifdef WINDOWSNT
++# include <windows.h>
++# include "w32.h"
++#endif
++
+ #ifdef CHECK_STRUCTS
+ # include "dmpstruct.h"
+ #endif
+@@ -5619,6 +5624,47 @@ enum dump_section
+ /* Pointer to a stack variable to avoid having to staticpro it.  */
+ static Lisp_Object *pdumper_hashes = &zero_vector;
+ 
++#if defined HAVE_NATIVE_COMP && defined WINDOWSNT
++/* Open the *.eln files of the dump in other threads, before the
++   relocations load them one by one.  A virus scanner checks each file
++   that is new to it when a program opens it, and that takes longer than
++   the rest of the start.  */
++static void
++dump_open_eln_files_ahead (const struct dump_header *const header,
++			   const uintptr_t dump_base)
++{
++  const struct dump_table_locator *relocs = &header->dump_relocs[LATE_RELOCS];
++  struct dump_reloc *r = dump_ptr (dump_base, relocs->offset);
++  const char **names = xnmalloc (relocs->nr_entries + 1, sizeof *names);
++  int n = 0;
++  bool installed = false;
++
++  for (dump_off i = 0; i < relocs->nr_entries; i++)
++    {
++      if (r[i].type != RELOC_NATIVE_COMP_UNIT)
++	continue;
++      struct Lisp_Native_Comp_Unit *comp_u
++	= dump_ptr (dump_base, dump_reloc_get_offset (r[i]));
++      if (!CONSP (comp_u->file))
++	continue;
++      if (n == 0)
++	{
++	  /* See RELOC_NATIVE_COMP_UNIT in dump_do_dump_relocation.  */
++	  Lisp_Object file = ENCODE_FILE (XCAR (comp_u->file));
++	  char *name = xmalloc (execdir_len + SBYTES (file) + 1);
++	  strcpy (stpcpy (name, emacs_execdir), SSDATA (file));
++	  installed = file_access_p (name, F_OK);
++	  xfree (name);
++	}
++      names[n++] = SSDATA (ENCODE_FILE (installed ? XCAR (comp_u->file)
++					: XCDR (comp_u->file)));
++    }
++
++  w32_open_files_ahead (emacs_execdir, names, n);
++  xfree (names);
++}
++#endif
++
+ /* Load a dump from DUMP_FILENAME.  Return an error code.
+ 
+    N.B. We run very early in initialization, so we can't use lisp,
+@@ -5800,6 +5846,9 @@ pdumper_load (const char *dump_filename, char *argv0)
+   (void) argv0;
+ #endif
+ 
++#if defined HAVE_NATIVE_COMP && defined WINDOWSNT
++  dump_open_eln_files_ahead (header, dump_base);
++#endif
+   dump_do_all_dump_reloc_for_phase (header, dump_base, LATE_RELOCS);
+   dump_do_all_dump_reloc_for_phase (header, dump_base, VERY_LATE_RELOCS);
+ 
+diff --git a/src/w32.c b/src/w32.c
+index 686c38a..09e0d29 100644
+--- a/src/w32.c
++++ b/src/w32.c
+@@ -2476,6 +2476,97 @@ init_user_info (void)
+     CloseHandle (token);
+ }
+ 
++/* The files that w32_open_files_ahead still has to open.  */
++struct files_ahead
++{
++  LONG next, count;	/* The next file, and the number of files.  */
++  LONG users;		/* The number of threads that use this structure.  */
++  wchar_t *names[];
++};
++
++static DWORD WINAPI
++open_files_thread (LPVOID arg)
++{
++  struct files_ahead *ahead = arg;
++  LONG i;
++
++  while ((i = InterlockedIncrement (&ahead->next) - 1) < ahead->count)
++    {
++      HANDLE h = CreateFileW (ahead->names[i], GENERIC_READ | GENERIC_EXECUTE,
++			      FILE_SHARE_READ | FILE_SHARE_DELETE, NULL,
++			      OPEN_EXISTING, 0, NULL);
++      if (h != INVALID_HANDLE_VALUE)
++	CloseHandle (h);
++    }
++  if (InterlockedDecrement (&ahead->users) == 0)
++    HeapFree (GetProcessHeap (), 0, ahead);
++  return 0;
++}
++
++/* Open the N files NAMES, and the libraries that each Emacs with a
++   window loads, in other threads, and don't wait for them.  The names
++   are relative to DIR, the directory of emacs.exe, which ends in a
++   slash.
++
++   A virus scanner checks a file when a program opens it for the first
++   time, or for the first time after the scanner got new signatures.
++   That takes about 10 ms for each file, more than all the rest of the
++   start.  The scanner can check files at the same time, but the loader
++   of Windows opens them one after the other.  */
++void
++w32_open_files_ahead (const char *dir, const char **names, int n)
++{
++  /* HarfBuzz with all that it needs, and zlib.  It does no harm if one
++     of them does not exist.  */
++  static const char *const libraries[] =
++    {
++      "libharfbuzz-0.dll", "libfreetype-6.dll", "libglib-2.0-0.dll",
++      "libstdc++-6.dll", "libiconv-2.dll", "libpcre2-8-0.dll",
++      "libpng16-16.dll", "libgraphite2.dll", "libintl-8.dll",
++      "libbrotlidec.dll", "libbrotlicommon.dll", "libbz2-1.dll",
++      "libgcc_s_seh-1.dll", "zlib1.dll",
++    };
++  int total = n + ARRAYELTS (libraries);
++  size_t dirlen = strlen (dir), chars = 0;
++
++  for (int i = 0; i < total; i++)
++    chars += dirlen + strlen (i < n ? names[i] : libraries[i - n]) + 1;
++
++  /* Not xmalloc, because a thread frees this.  */
++  struct files_ahead *ahead
++    = HeapAlloc (GetProcessHeap (), 0,
++		 (offsetof (struct files_ahead, names)
++		  + total * sizeof (wchar_t *) + chars * sizeof (wchar_t)));
++  if (!ahead)
++    return;
++
++  wchar_t *p = (wchar_t *) &ahead->names[total], *end = p + chars;
++  ahead->next = ahead->count = 0;
++  for (int i = 0; i < total; i++)
++    {
++      int dir_w = pMultiByteToWideChar (CP_UTF8, 0, dir, dirlen, p, end - p);
++      int name_w = pMultiByteToWideChar (CP_UTF8, 0,
++					 i < n ? names[i] : libraries[i - n],
++					 -1, p + dir_w, end - p - dir_w);
++      if (!dir_w || !name_w)
++	continue;
++      ahead->names[ahead->count++] = p;
++      p += dir_w + name_w;
++    }
++
++  int threads = min (4, w32_get_nproc ());
++  ahead->users = threads;
++  for (int i = 0; i < threads; i++)
++    {
++      HANDLE thread = CreateThread (NULL, 64 * 1024, open_files_thread, ahead,
++				    STACK_SIZE_PARAM_IS_A_RESERVATION, NULL);
++      if (thread)
++	CloseHandle (thread);
++      else if (InterlockedDecrement (&ahead->users) == 0)
++	HeapFree (GetProcessHeap (), 0, ahead);
++    }
++}
++
+ static HCRYPTPROV w32_crypto_hprov;
+ static int
+ w32_init_crypt_random (void)
+diff --git a/src/w32.h b/src/w32.h
+index bc5b211..3b9a67e 100644
+--- a/src/w32.h
++++ b/src/w32.h
+@@ -266,6 +266,9 @@ extern int w32_compare_strings (const char *, const char *, char *, int);
+ /* Return the number of processor execution units on this system.  */
+ extern unsigned w32_get_nproc (void);
+ 
++/* Open the files that the start of Emacs needs, in other threads.  */
++extern void w32_open_files_ahead (const char *, const char **, int);
++
+ /* Return a cryptographically secure seed for PRNG.  */
+ extern int w32_init_random (void *, ptrdiff_t);
+ 
+diff --git a/test/misc/test-windows.el b/test/misc/test-windows.el
+index df0825a..3da0400 100644
+--- a/test/misc/test-windows.el
++++ b/test/misc/test-windows.el
+@@ -1492,4 +1492,14 @@ Each point is a pair of numbers (X . Y), from the top left corner."
+             (should-not (startup--libgccjit-beside-emacs))))
+       (delete-directory dir t))))
+ 
++(ert-deftest test-windows-start-and-end-at-once ()
++  "Emacs can end while its threads still open the files of the start."
++  (skip-unless (eq system-type 'windows-nt))
++  (let ((emacs (expand-file-name invocation-name invocation-directory)))
++    (dotimes (_ 10)
++      (with-temp-buffer
++        (should (equal (call-process emacs nil t nil "--version") 0))
++        (goto-char (point-min))
++        (should (looking-at-p "GNU Emacs "))))))
++
+ ;;; test-windows.el ends here

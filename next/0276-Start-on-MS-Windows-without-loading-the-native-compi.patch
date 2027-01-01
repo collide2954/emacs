@@ -1,0 +1,130 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Brett Gilio <194427610+collide2954@users.noreply.github.com>
+Date: Fri, 1 Jan 2027 18:48:09 +0000
+Subject: [PATCH] Start on MS-Windows without loading the native compiler
+
+Each start loaded libgccjit and its libraries, together 40 MB, only to
+find out that they are there.  Now the file beside the Emacs program is
+enough, and Emacs loads the library when it first compiles something.
+
+* lisp/startup.el (startup--libgccjit-beside-emacs): New function.
+(normal-top-level): Use it before 'native-comp-available-p', which loads
+the library.
+* lisp/emacs-lisp/comp-run.el (comp-subr-trampoline-install): Don't
+compile a trampoline if the library can't be loaded.
+* src/comp.c (maybe_defer_native_compilation): Load the library last,
+when the file really needs to be compiled.
+* test/misc/test-windows.el (test-windows-start-without-compiler)
+(test-windows-find-compiler): New tests.
+
+diff --git a/lisp/emacs-lisp/comp-run.el b/lisp/emacs-lisp/comp-run.el
+index 203b853..0a2fa03 100644
+--- a/lisp/emacs-lisp/comp-run.el
++++ b/lisp/emacs-lisp/comp-run.el
+@@ -437,7 +437,10 @@ Return the trampoline if found or nil otherwise."
+                 (gethash subr-name comp-installed-trampolines-h))
+       (cl-assert (subr-primitive-p subr))
+       (when-let* ((trampoline (or (comp--trampoline-search subr-name)
+-                                  (comp-trampoline-compile subr-name))))
++                                  ;; On MS-Windows, the start does not
++                                  ;; check that libgccjit can be loaded.
++                                  (and (native-comp-available-p)
++                                       (comp-trampoline-compile subr-name)))))
+         (comp--install-trampoline subr-name trampoline)))))
+ 
+ ;;;###autoload
+diff --git a/lisp/startup.el b/lisp/startup.el
+index 6279bbf..83cdf57 100644
+--- a/lisp/startup.el
++++ b/lisp/startup.el
+@@ -575,6 +575,15 @@ which can be either a regexp matching a font name or a font-spec."
+   "Whether or not fonts have been enumerated already.
+ On Android, Emacs uses this variable internally at startup.")
+ 
++(defun startup--libgccjit-beside-emacs ()
++  "Return non-nil if libgccjit is in the directory of the Emacs program.
++This is for MS-Windows, where `native-comp-available-p' loads the library,
++and that takes time."
++  (and (eq system-type 'windows-nt)
++       (seq-some (lambda (file)
++                   (file-exists-p (expand-file-name file invocation-directory)))
++                 (cdr (assq 'gccjit dynamic-library-alist)))))
++
+ (defun normal-top-level ()
+   "Emacs calls this function when it first starts up.
+ It sets `command-line-processed', processes the command-line,
+@@ -603,7 +612,8 @@ It is the default value of the variable `top-level'."
+ 	      (startup--xdg-or-homedot startup--xdg-config-home-emacs nil)))
+ 
+     (when (featurep 'native-compile)
+-      (unless (native-comp-available-p)
++      (unless (or (startup--libgccjit-beside-emacs)
++                  (native-comp-available-p))
+         ;; Disable deferred async compilation and trampoline synthesis
+         ;; in this session.  This is necessary if libgccjit is not
+         ;; available on MS-Windows, but Emacs was built with
+diff --git a/src/comp.c b/src/comp.c
+index e1b0e0a..607bd4e 100644
+--- a/src/comp.c
++++ b/src/comp.c
+@@ -5098,9 +5098,6 @@ maybe_defer_native_compilation (Lisp_Object function_name,
+       fflush (f);
+     }
+ #endif
+-  if (!load_gccjit_if_necessary (false))
+-    return;
+-
+   if (!native_comp_jit_compilation
+       || noninteractive
+       || !NILP (Vpurify_flag)
+@@ -5120,6 +5117,10 @@ maybe_defer_native_compilation (Lisp_Object function_name,
+ 	return;
+     }
+ 
++  /* This is last because it takes time if the library is not loaded.  */
++  if (!load_gccjit_if_necessary (false))
++    return;
++
+   Fputhash (function_name, definition, Vcomp_deferred_pending_h);
+ 
+   pending_funcalls
+diff --git a/test/misc/test-windows.el b/test/misc/test-windows.el
+index 01f5a02..df0825a 100644
+--- a/test/misc/test-windows.el
++++ b/test/misc/test-windows.el
+@@ -1461,4 +1461,35 @@ Each point is a pair of numbers (X . Y), from the top left corner."
+     (should (equal dark '("#202020" "#202020")))
+     (should-not (member "#202020" light))))
+ 
++(ert-deftest test-windows-start-without-compiler ()
++  "Emacs does not load the large library of the native compiler at start."
++  (skip-unless (and (eq system-type 'windows-nt)
++                    (featurep 'native-compile)
++                    (startup--libgccjit-beside-emacs)))
++  (with-temp-buffer
++    (call-process
++     (expand-file-name invocation-name invocation-directory) nil t nil
++     "-Q" "--batch" "--eval"
++     (prin1-to-string
++      '(princ (list (and (get 'gccjit :loaded-from) t)
++                    native-comp-jit-compilation
++                    (native-comp-available-p)
++                    (and (get 'gccjit :loaded-from) t)))))
++    (should (equal (buffer-string) "(nil t t t)"))))
++
++(ert-deftest test-windows-find-compiler ()
++  "Emacs looks for the library of the native compiler in its own directory."
++  (skip-unless (eq system-type 'windows-nt))
++  (let* ((dir (file-name-as-directory (make-temp-file "compiler" t)))
++         (invocation-directory dir)
++         (dynamic-library-alist '((gccjit "other.dll" "compiler.dll"))))
++    (unwind-protect
++        (progn
++          (should-not (startup--libgccjit-beside-emacs))
++          (write-region "" nil (expand-file-name "compiler.dll" dir) nil 'quiet)
++          (should (startup--libgccjit-beside-emacs))
++          (let ((dynamic-library-alist nil))
++            (should-not (startup--libgccjit-beside-emacs))))
++      (delete-directory dir t))))
++
+ ;;; test-windows.el ends here
