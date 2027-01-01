@@ -67,6 +67,8 @@ cleanup() {
   [ -n "${KEEP_WORK:-}" ] || rm -rf "$work"
 }
 trap cleanup EXIT
+# Ctrl+C is no failure, so it shows no log.
+trap 'echo; echo "==> Stopped"; exit 130' INT
 [ -z "${KEEP_WORK:-}" ] || echo "==> Build tree: $work"
 mkdir "$work/in" "$work/top" "$work/rpm"
 # RPM gets the untouched release and the patch files, and applies them in the order of the series.
