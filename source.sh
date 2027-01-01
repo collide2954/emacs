@@ -20,9 +20,10 @@ folder=$(cd "$1" && pwd)
 git -C "$here" archive "$commit" | tar -x -C "$folder"
 
 count=0
+# With --binary, patch on Windows keeps the line endings of files such as leim/MISC-DIC/pinyin.map.
 for patches in "${series[@]}"; do
   while read -r name; do
-    patch --directory="$folder" -p1 --forward --silent --fuzz=0 --no-backup-if-mismatch <"$patches/$name" ||
+    patch --directory="$folder" -p1 --forward --silent --fuzz=0 --binary --no-backup-if-mismatch <"$patches/$name" ||
       die "$name does not fit $tag"
     count=$((count + 1))
   done <"$patches/series"
