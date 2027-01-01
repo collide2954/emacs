@@ -114,6 +114,10 @@ CODE is a form, and its value is that number."
       (insert-file-contents file)
       (read (current-buffer)))))
 
+;; A window can only show what fits on the screen.
+(princ (format "The screen is %s pixels wide.\n"
+               (round (speed-in-window '(/ (display-pixel-width) 1000.0)))))
+
 (defun speed-type-form (width height direct)
   "Return a form that types 300 characters in a window of WIDTH by HEIGHT pixels.
 The text is one line, so the size of the window should not matter.
@@ -152,6 +156,7 @@ DIRECT non-nil means to draw without the second buffer."
                (benchmark-elapse
                  (dotimes (_ 300) (insert "x") (redisplay t)))))
        ("type 300 characters in one line, 600 x 400" ,(speed-type-form 600 400 nil))
+       ("type 300 characters in one line, 600 x 400, direct" ,(speed-type-form 600 400 t))
        ("type 300 characters in one line, 3700 x 2000" ,(speed-type-form 3700 2000 nil))
        ("type 300 characters in one line, 3700 x 2000, direct" ,(speed-type-form 3700 2000 t))
        ("draw the window again 100 times"

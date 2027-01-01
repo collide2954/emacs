@@ -30,3 +30,4 @@
 0259-Use-Consolas-as-the-default-font-on-MS-Windows.patch
 0260-Do-not-decode-text-with-a-charset-that-lacks-one-of-.patch
 0261-Do-not-lay-out-a-window-twice-because-of-its-scroll-.patch
+0262-Copy-only-what-has-changed-to-the-window-on-MS-Windo.patch
