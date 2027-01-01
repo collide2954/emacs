@@ -1,0 +1,203 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Brett Gilio <194427610+collide2954@users.noreply.github.com>
+Date: Fri, 1 Jan 2027 07:23:09 +0000
+Subject: [PATCH] Do not lay out a window twice because of its scroll bar
+
+Emacs needs the end of the text in the window for the size of the scroll
+bar.  After each change of the buffer it laid out the whole window again
+to find that, although the display code had just set it.
+
+* src/window.h (struct window): New member 'window_end_known'.
+* src/xdisp.c (redisplay_window, try_window): Clear it.
+(try_window, try_window_reusing_current_matrix, try_window_id): Set it
+together with the end of the window.
+(window_end_known_p): New function.  The end is not known if invisible
+text begins there.
+(set_vertical_scroll_bar): Use it.
+* test/src/xdisp-tests.el (xdisp-tests-scroll-bar-form): New constant.
+(xdisp-tests-scroll-bar-without-second-layout): New test.
+
+diff --git a/src/window.h b/src/window.h
+index 1b4939b..05acbfe 100644
+--- a/src/window.h
++++ b/src/window.h
+@@ -454,6 +454,11 @@ struct window
+        the frame image that window_end_pos did not get onto the frame.  */
+     bool_bf window_end_valid : 1;
+ 
++    /* True if the redisplay in progress has set window_end_pos and
++       window_end_vpos.  The frame does not show that yet, so
++       window_end_valid can still be false.  */
++    bool_bf window_end_known : 1;
++
+     /* True if it needs to be redisplayed.  */
+     bool_bf redisplay : 1;
+ 
+diff --git a/src/xdisp.c b/src/xdisp.c
+index 7bdc45a..5c4641e 100644
+--- a/src/xdisp.c
++++ b/src/xdisp.c
+@@ -20245,6 +20245,27 @@ try_cursor_movement (Lisp_Object window, struct text_pos startp,
+ }
+ 
+ 
++/* Return true if the redisplay in progress has set window_end_pos of W,
++   and that is where the text that the window shows ends.  */
++
++static bool
++window_end_known_p (struct window *w)
++{
++  if (!w->window_end_known || XBUFFER (w->contents) != current_buffer)
++    return false;
++
++  ptrdiff_t end = Z - w->window_end_pos;
++  if (end >= ZV)
++    return true;
++
++  /* If invisible text begins there, the window can show the end of the
++     buffer all the same.  */
++  Lisp_Object window;
++  XSETWINDOW (window, w);
++  return !TEXT_PROP_MEANS_INVISIBLE (Fget_char_property (make_fixnum (end),
++							 Qinvisible, window));
++}
++
+ void
+ set_vertical_scroll_bar (struct window *w)
+ {
+@@ -20268,9 +20289,12 @@ set_vertical_scroll_bar (struct window *w)
+       end = BUF_Z (buf) - w->window_end_pos - BUF_BEGV (buf);
+ 
+       /* If w->window_end_pos cannot be trusted, recompute it "the
+-	 hard way".  But don't bother to be too accurate when
+-	 long-line shortcuts are in effect.  */
+-      if (!w->window_end_valid && !buf->long_line_optimizations_p)
++	 hard way".  That takes as long as to display the whole window,
++	 so don't do it if this redisplay has just set w->window_end_pos.
++	 And don't bother to be too accurate when long-line shortcuts
++	 are in effect.  */
++      if (!w->window_end_valid && !buf->long_line_optimizations_p
++	  && !window_end_known_p (w))
+ 	{
+ 	  struct it it;
+ 	  struct text_pos start_pos;
+@@ -20521,6 +20545,7 @@ redisplay_window (Lisp_Object window, bool just_this_one_p)
+   reconsider_clip_changes (w);
+   frame_line_height = default_line_pixel_height (w);
+   margin = window_scroll_margin (w, MARGIN_IN_LINES);
++  w->window_end_known = false;
+ 
+ 
+   /* Has the mode line to be updated?  */
+@@ -21680,6 +21705,8 @@ try_window (Lisp_Object window, struct text_pos pos, int flags)
+   struct frame *f = XFRAME (w->frame);
+   int cursor_vpos = w->cursor.vpos;
+ 
++  w->window_end_known = false;
++
+   /* Make POS the new window start.  */
+   set_marker_both (w->start, Qnil, CHARPOS (pos), BYTEPOS (pos));
+ 
+@@ -21784,6 +21811,7 @@ try_window (Lisp_Object window, struct text_pos pos, int flags)
+ 
+   /* But that is not valid info until redisplay finishes.  */
+   w->window_end_valid = false;
++  w->window_end_known = true;
+   return 1;
+ }
+ 
+@@ -22055,6 +22083,7 @@ try_window_reusing_current_matrix (struct window *w)
+ 	  w->window_end_vpos = 0;
+ 	}
+       w->window_end_valid = false;
++      w->window_end_known = true;
+ 
+       /* Update hint: don't try scrolling again in update_window.  */
+       w->desired_matrix->no_scrolling_p = true;
+@@ -22246,6 +22275,7 @@ try_window_reusing_current_matrix (struct window *w)
+ 	w->window_end_vpos -= nrows_scrolled;
+ 
+       w->window_end_valid = false;
++      w->window_end_known = true;
+       w->desired_matrix->no_scrolling_p = true;
+ 
+ #ifdef GLYPH_DEBUG
+@@ -23393,6 +23423,7 @@ try_window_id (struct window *w)
+ 
+   /* Record that display has not been completed.  */
+   w->window_end_valid = false;
++  w->window_end_known = true;
+   w->desired_matrix->no_scrolling_p = true;
+   return 3;
+ 
+diff --git a/test/src/xdisp-tests.el b/test/src/xdisp-tests.el
+index 9743d2f..c596b2c 100644
+--- a/test/src/xdisp-tests.el
++++ b/test/src/xdisp-tests.el
+@@ -269,4 +269,66 @@ line that the window already shows."
+         (should (= a b))
+         (should (= c d))))))
+ 
++;; Each layout of a line evaluates the condition of this `display' property.
++(defconst xdisp-tests-scroll-bar-form
++  '(let (result)
++     (defvar xdisp-tests-count)
++     (setq xdisp-tests-count 0)
++     (switch-to-buffer "scroll-bar")
++     ;; Without this, each change can change the whole paragraph.
++     (setq bidi-paragraph-direction 'left-to-right)
++     (dotimes (_ 200) (insert "a line of text\n"))
++     (goto-char (point-min))
++     ;; To draw the first line, Emacs looks for properties in the next
++     ;; 250 characters.
++     (forward-line 27)
++     (put-text-property
++      (pos-bol) (1+ (pos-bol)) 'display
++      '(when (progn (setq xdisp-tests-count (1+ xdisp-tests-count)) nil)
++         . "x"))
++     (goto-char (point-min))
++     (end-of-line)
++     ;; The window shows that line, so it takes at least one layout.
++     (with-timeout (10)
++       (while (= xdisp-tests-count 0) (sit-for 0.05)))
++     (sit-for 0.5)
++     (push xdisp-tests-count result)
++     (insert "\n")
++     (redisplay t)
++     (setq xdisp-tests-count 0)
++     ;; A new line moves the other lines, but does not change them.
++     (dotimes (_ 5)
++       (insert "\n")
++       (redisplay t)
++       (delete-char -1)
++       (redisplay t))
++     (push xdisp-tests-count result)
++     (nreverse result))
++  "Form that counts the layouts of a line in a window with a scroll bar.")
++
++(ert-deftest xdisp-tests-scroll-bar-without-second-layout ()
++  "The size of the scroll bar does not need another layout of the window."
++  (skip-unless (or (eq system-type 'windows-nt)
++                   (getenv "WAYLAND_DISPLAY") (getenv "DISPLAY")))
++  (ert-with-temp-file file
++    (let ((w32-start-process-show-window t))
++      (call-process (expand-file-name invocation-name invocation-directory)
++                    nil nil nil "-Q" "--eval"
++                    (prin1-to-string
++                     `(unwind-protect
++                          (progn
++                            (run-at-time 30 nil #'kill-emacs)
++                            (scroll-bar-mode 1)
++                            (write-region
++                             (prin1-to-string ,xdisp-tests-scroll-bar-form)
++                             nil ,file))
++                        (kill-emacs)))))
++    (let ((counts (with-temp-buffer
++                    (insert-file-contents file)
++                    (ignore-errors (read (current-buffer))))))
++      ;; Without a display, there is no window to measure.
++      (skip-unless counts)
++      (should (> (car counts) 0))
++      (should (= (cadr counts) 0)))))
++
+ ;;; xdisp-tests.el ends here

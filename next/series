@@ -29,4 +29,4 @@
 0258-Fix-SGML-indention-of-unfinished-close-tags.patch
 0259-Use-Consolas-as-the-default-font-on-MS-Windows.patch
 0260-Do-not-decode-text-with-a-charset-that-lacks-one-of-.patch
-0261-Do-not-wait-for-Windows-to-draw-the-scroll-bar.patch
+0261-Do-not-lay-out-a-window-twice-because-of-its-scroll-.patch
