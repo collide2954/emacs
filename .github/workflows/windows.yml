@@ -135,7 +135,7 @@ jobs:
         run: |
           $emacs = ./windows/get-zip.ps1 $env:ZIP
           $env:OUT = New-Item -ItemType Directory -Path "$env:RUNNER_TEMP/out"
-          Set-Content -NoNewline "$env:RUNNER_TEMP/code.el" $env:LISP
+          Set-Content -Path "$env:RUNNER_TEMP/code.el" -Value $env:LISP
           & $emacs -Q --batch -l "$env:RUNNER_TEMP/code.el"
           if ($LASTEXITCODE -ne 0) { throw "Emacs ended with the code $LASTEXITCODE" }
       - name: Keep the files that it wrote to the folder in OUT
