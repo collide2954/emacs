@@ -40,3 +40,5 @@
 0269-Use-the-hidden-console-of-Emacs-for-synchronous-prog.patch
 0270-Let-C-g-end-the-wait-for-a-silent-program-on-MS-Wind.patch
 0271-Ask-Git-only-once-for-the-state-revision-and-branch-.patch
+0272-Use-the-emoji-and-symbol-fonts-that-come-with-MS-Win.patch
+0273-Draw-an-image-on-the-background-of-its-face-on-MS-Wi.patch

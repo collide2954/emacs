@@ -1,0 +1,84 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Brett Gilio <194427610+collide2954@users.noreply.github.com>
+Date: Fri, 1 Jan 2027 16:44:48 +0000
+Subject: [PATCH] Use the emoji and symbol fonts that come with MS-Windows
+
+Emacs on MS-Windows had no font for emoji by default, so it showed them
+as boxes with a number.
+
+* lisp/international/fontset.el (setup-default-fontset)
+[windows-nt]: Use Segoe UI Emoji for emoji, and Segoe UI Symbol for
+symbols that no other font has.
+* doc/emacs/msdos.texi (Windows Fonts): Describe this.
+* test/misc/test-windows.el (test-windows-write-symbol-fonts)
+(test-windows-symbol-fonts): New function and test.
+
+diff --git a/doc/emacs/msdos.texi b/doc/emacs/msdos.texi
+index 8362597..e3467af 100644
+--- a/doc/emacs/msdos.texi
++++ b/doc/emacs/msdos.texi
+@@ -1023,7 +1023,8 @@ when @code{lpr-command} is not @code{""}.  If the variable
+ 
+   The default font is Consolas with 11 points, which every version of
+ Windows since Vista has.  If it is missing, Emacs uses Courier New with
+-10 points.
++10 points.  Emoji are shown in color with Segoe UI Emoji, and symbols
++that no other font has with Segoe UI Symbol.  Both come with Windows.
+ 
+   Fonts are specified by their name, size and optional properties.
+ The format for specifying fonts comes from the fontconfig library used
+diff --git a/lisp/international/fontset.el b/lisp/international/fontset.el
+index 8bd8331..f7e2f42 100644
+--- a/lisp/international/fontset.el
++++ b/lisp/international/fontset.el
+@@ -1077,6 +1077,13 @@
+   ;;  ...and this is if they do
+   (set-fontset-font "fontset-default" 'emoji
+                     '("Noto Color Emoji" . "iso10646-1") nil 'prepend)
++  (when (eq system-type 'windows-nt)
++    ;; These come with Windows.  The first one has colors, and the second
++    ;; one is for symbols that no other font has.
++    (set-fontset-font "fontset-default" 'emoji
++                      '("Segoe UI Emoji" . "iso10646-1") nil 'prepend)
++    (set-fontset-font "fontset-default" 'symbol
++                      '("Segoe UI Symbol" . "iso10646-1") nil 'append))
+ 
+   ;; This supports the display of Tamil Supplement characters.  As
+   ;; these characters are pretty simple and do not need reordering,
+diff --git a/test/misc/test-windows.el b/test/misc/test-windows.el
+index 0e9077a..0f98424 100644
+--- a/test/misc/test-windows.el
++++ b/test/misc/test-windows.el
+@@ -375,6 +375,32 @@ No such monitor is necessary: the script sends the message of Windows.")
+               (should-not (equal serif family)))
+           (should (equal family "Courier New")))))))
+ 
++(defun test-windows-write-symbol-fonts (output)
++  "Write the font families of Windows and those of some symbols to OUTPUT."
++  (switch-to-buffer "symbols")
++  (let (fonts)
++    (dolist (character '(?\N{GRINNING FACE} ?\N{ROCKET} ?\N{WARNING SIGN}))
++      (erase-buffer)
++      (insert character)
++      (redisplay t)
++      (let ((font (font-at (point-min))))
++        (push (and font (symbol-name (font-get font :family))) fonts)))
++    (write-region (prin1-to-string (cons (font-family-list) (nreverse fonts)))
++                  nil output)
++    (kill-emacs)))
++
++(ert-deftest test-windows-symbol-fonts ()
++  "Emoji and other symbols use the fonts that come with Windows."
++  (skip-unless (eq system-type 'windows-nt))
++  (pcase-let ((`(,families ,face ,rocket ,warning)
++               (test-windows-call-in-window
++                'test-windows-write-symbol-fonts)))
++    (skip-unless (member "Segoe UI Emoji" families))
++    (should (equal face "Segoe UI Emoji"))
++    (should (equal rocket "Segoe UI Emoji"))
++    (when (member "Segoe UI Symbol" families)
++      (should warning))))
++
+ (defun test-windows-write-frame-sizes (script output)
+   "Write the sizes of the selected frame to OUTPUT, and kill Emacs.
+ There are three: at the present scale, half as large again, and back.

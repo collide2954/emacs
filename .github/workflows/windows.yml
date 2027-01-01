@@ -18,10 +18,13 @@ on:
       zip:
         description: The number of the run with the zip for the Emacs Lisp
         type: string
+      trial:
+        description: Build and test with one more patch, which is given here in Base64 after gzip
+        type: string
 permissions:
   contents: read
 concurrency:
-  group: windows${{ inputs.lisp && '-lisp' || inputs.compare && '-compare' || inputs.plain && '-plain' || '' }}
+  group: windows${{ inputs.lisp && '-lisp' || inputs.compare && '-compare' || inputs.plain && '-plain' || inputs.trial && '-trial' || '' }}
   cancel-in-progress: true
 defaults:
   run:
@@ -45,6 +48,15 @@ jobs:
         run: git config --global core.autocrlf false
       - &checkout
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - &trial
+        name: Add the patch to try
+        if: ${{ inputs.trial }}
+        env:
+          TRIAL: ${{ inputs.trial }}
+        run: |
+          mkdir -p next
+          base64 -d <<<"$TRIAL" | gunzip >next/9999-trial.patch
+          echo 9999-trial.patch >>next/series
       - name: Build without native Lisp
         run: |
           if [ "$PLAIN" = true ]; then
@@ -77,6 +89,7 @@ jobs:
     steps:
       - *lines
       - *checkout
+      - *trial
       - name: Build the zip
         run: ./windows/build.sh --next
       - name: Keep the zip

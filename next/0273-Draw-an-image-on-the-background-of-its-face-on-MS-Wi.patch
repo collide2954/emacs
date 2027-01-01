@@ -1,0 +1,97 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Brett Gilio <194427610+collide2954@users.noreply.github.com>
+Date: Fri, 1 Jan 2027 16:44:48 +0000
+Subject: [PATCH] Draw an image on the background of its face on MS-Windows
+
+The transparent parts of a PNG or GIF image had the background of the
+frame, also if the text around it had another one.  For example, an
+image in the region or on a highlighted line had a white box around it.
+
+* src/w32image.c (w32_image_bg_color): Use the background of the face.
+* test/misc/test-windows.el (test-windows-write-png)
+(test-windows-png-on-face): New function and test.
+
+diff --git a/src/w32image.c b/src/w32image.c
+index 0ecdd35..e32612f 100644
+--- a/src/w32image.c
++++ b/src/w32image.c
+@@ -393,11 +393,11 @@ w32_image_bg_color (struct frame *f, struct image *img)
+   Emacs_Color color;
+ 
+   /* If the user specified a color, try to use it; if not, use the
+-     current frame background, ignoring any default background
+-     color set by the image.  */
++     background of the face that the image has, which may differ from
++     that of the frame, for example in the region.  Ignore any default
++     background color set by the image.  */
+   if (STRINGP (specified_bg)
+-      ? w32_defined_color (f, SSDATA (specified_bg), &color, false, false)
+-      : (w32_query_frame_background_color (f, &color), true))
++      && w32_defined_color (f, SSDATA (specified_bg), &color, false, false))
+     /* The user specified ':background', use that.  */
+     {
+       DWORD red = (((DWORD) color.red) & 0xff00) << 8;
+@@ -405,6 +405,13 @@ w32_image_bg_color (struct frame *f, struct image *img)
+       DWORD blue = ((DWORD) color.blue) >> 8;
+       return (ARGB) (red | green | blue);
+     }
++  if (!STRINGP (specified_bg))
++    {
++      COLORREF background = img->face_background;
++      return (ARGB) (GetRValue (background) << 16
++		     | GetGValue (background) << 8
++		     | GetBValue (background));
++    }
+   return (ARGB) 0xff000000;
+ }
+ 
+diff --git a/test/misc/test-windows.el b/test/misc/test-windows.el
+index 0f98424..27db11e 100644
+--- a/test/misc/test-windows.el
++++ b/test/misc/test-windows.el
+@@ -1297,4 +1297,45 @@ DECLARATION comes before the name of the array."
+                                   (not (equal (nth 1 pair) (nth 2 pair)))))
+                             (cdr pairs)))))
+ 
++(defun test-windows-write-png (output)
++  "Draw a PNG image on a yellow face, and write a list of pictures to OUTPUT.
++The image has transparent, half transparent and red parts."
++  (set-frame-size nil 40 10)
++  (switch-to-buffer "images")
++  (setq cursor-type nil)
++  (sit-for 0.5)
++  (let* ((file (make-temp-file "picture" nil ".bmp"))
++         (data (base64-decode-string "\
++iVBORw0KGgoAAAANSUhEUgAAABAAAAAQCAYAAAAf8/9hAAAAJUlEQVR42mNkIAD+MzD8xyfPxEAh\
++GDVgMBjAQoSaxtFAHPYGAAAQsAKh0pUdPwAAAABJRU5ErkJggg=="))
++         (picture
++          (lambda (&rest properties)
++            (erase-buffer)
++            (insert (propertize "x" 'face '(:background "#FFFF00") 'display
++                                `(image :type png :data ,data :scale 1
++                                        ,@properties)))
++            (dotimes (_ 2) (redisplay t))
++            (w32-export-frame nil file 'bmp)
++            (with-temp-buffer
++              (set-buffer-multibyte nil)
++              (insert-file-contents-literally file)
++              (md5 (current-buffer)))))
++         (pictures (progn
++                     (funcall picture)
++                     (list (funcall picture)
++                           (funcall picture :background "#FFFF00")
++                           (funcall picture :background "#FFFFFF")))))
++    (delete-file file)
++    (write-region (prin1-to-string pictures) nil output)
++    (kill-emacs)))
++
++(ert-deftest test-windows-png-on-face ()
++  "Transparent parts of an image have the background of its face."
++  (skip-unless (and (eq system-type 'windows-nt)
++                    (image-type-available-p 'png)))
++  (pcase-let ((`(,face ,yellow ,white)
++               (test-windows-call-in-window 'test-windows-write-png)))
++    (should (equal face yellow))
++    (should-not (equal face white))))
++
+ ;;; test-windows.el ends here

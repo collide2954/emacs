@@ -89,6 +89,9 @@ The computers of GitHub differ in speed, so the times of two runs cannot be comp
 faster, start the workflow with the input `compare` and the numbers of two or more runs that have a zip. It then measures
 these zips in turns on one computer.
 
+To try a patch before it goes into the series, start the workflow with the input `trial`, from `gzip -9 <PATCH | base64 -w0`.
+It builds and tests Emacs with this patch on top of all others.
+
 With the inputs `lisp` and `zip`, the workflow only runs the given Emacs Lisp, with the zip of the run in `zip`. It keeps
 the files that the code writes to the folder in the environment variable `OUT`.
 
