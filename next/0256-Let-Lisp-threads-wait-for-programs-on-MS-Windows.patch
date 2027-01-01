@@ -1,0 +1,45 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Brett Gilio <194427610+collide2954@users.noreply.github.com>
+Date: Fri, 1 Jan 2027 05:24:39 +0000
+Subject: [PATCH] Let Lisp threads wait for programs on MS-Windows
+
+A thread that waits for a program must look again when another thread
+handles the output or the end of that program.  On MS-Windows no thread
+has a pipe to wake it, and the fallback that looks again every 0.1 s
+only ran on systems with SIGCHLD.  So the thread could wait forever.
+
+* src/process.c (THREADS_NEED_WAKEUP): New macro, true on MS-Windows.
+(wait_reading_process_output): Use it.
+
+diff --git a/src/process.c b/src/process.c
+index 158828b..f0863ce 100644
+--- a/src/process.c
++++ b/src/process.c
+@@ -143,8 +143,17 @@ static struct rlimit nofile_limit;
+ 
+ #ifdef subprocesses
+ /* Length of time to wait before looking again for what other threads
+-   did, if they have no way to tell.  */
++   did, if nothing wakes this one.  */
+ #define WAKEUP_RETRY_NSEC 100000000
++
++/* True if a thread can wait for what another thread handles.  On
++   MS-Windows, sys_select handles the end of a program itself, and no
++   thread has a pipe to wake it.  */
++#ifdef WINDOWSNT
++# define THREADS_NEED_WAKEUP true
++#else
++# define THREADS_NEED_WAKEUP child_signals_deferred
++#endif
+ #endif
+ 
+ #ifdef WINDOWSNT
+@@ -5946,7 +5955,7 @@ wait_reading_process_output (intmax_t time_limit, int nsecs, int read_kbd,
+ 
+ 	  /* If no other thread can wake this one, look again from time to
+ 	     time while there are others.  */
+-	  if (child_signals_deferred && !current_thread->has_wakeup_pipe
++	  if (THREADS_NEED_WAKEUP && !current_thread->has_wakeup_pipe
+ 	      && all_threads->next_thread
+ 	      && (timeout.tv_sec > 0 || timeout.tv_nsec > WAKEUP_RETRY_NSEC))
+ 	    timeout = make_timespec (0, WAKEUP_RETRY_NSEC);

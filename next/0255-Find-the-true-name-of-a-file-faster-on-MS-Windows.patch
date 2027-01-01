@@ -1,0 +1,102 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Brett Gilio <194427610+collide2954@users.noreply.github.com>
+Date: Fri, 1 Jan 2027 05:22:32 +0000
+Subject: [PATCH] Find the true name of a file faster on MS-Windows
+
+For a file, `file-truename' asked Windows for the long name of each
+directory above it, and then did the same again for each of these
+directories.  In a folder of depth 7, these were 28 questions, and each
+visited file needs its true name.  Now there are 7.
+
+* lisp/files.el (file-truename): Do not ask for a long name that is part
+of the last one.
+* test/misc/test-windows.el (test-windows-true-name)
+(test-windows-true-name-of-link): New tests.
+
+diff --git a/lisp/files.el b/lisp/files.el
+index 2f05cab..37693b7 100644
+--- a/lisp/files.el
++++ b/lisp/files.el
+@@ -1565,7 +1565,8 @@ containing it, until no links are left at any level.
+   ;; COUNTER can be a cons cell whose car is the count of how many
+   ;; more links to chase before getting an error.
+   ;; PREV-DIRS can be a cons cell whose car is an alist
+-  ;; of truenames we've just recently computed.
++  ;; of truenames we've just recently computed.  On MS-Windows, its cdr
++  ;; is the last name that `w32-long-file-name' returned.
+   (cond ((or (string= filename "") (string= filename "~"))
+ 	 (setq filename (expand-file-name filename))
+ 	 (if (string= filename "")
+@@ -1598,7 +1599,12 @@ containing it, until no links are left at any level.
+     ;; it is stored on disk (expanding short name aliases with the full
+     ;; name in the process).
+     (if (eq system-type 'windows-nt)
+-	(unless (string-match "[[*?]" filename)
++	(unless (or (string-match "[[*?]" filename)
++		    ;; That name also has the long name of each directory
++		    ;; above the file.  To ask for them again is slow.
++		    (and (cdr prev-dirs)
++			 (string-prefix-p (file-name-as-directory filename)
++					  (cdr prev-dirs))))
+ 	  ;; If filename exists, use its long name.  If it doesn't
+ 	  ;; exist, the recursion below on the directory of filename
+ 	  ;; will drill down until we find a directory that exists,
+@@ -1606,7 +1612,8 @@ containing it, until no links are left at any level.
+ 	  ;; non-existent path components concatenated.
+ 	  (let ((longname (w32-long-file-name filename)))
+ 	    (if longname
+-		(setq filename longname)))))
++		(setq filename longname))
++	    (setcdr prev-dirs longname))))
+ 
+     ;; If this file directly leads to a link, process that iteratively
+     ;; so that we don't use lots of stack.
+diff --git a/test/misc/test-windows.el b/test/misc/test-windows.el
+index d1d60cb..6917bd6 100644
+--- a/test/misc/test-windows.el
++++ b/test/misc/test-windows.el
+@@ -624,6 +624,44 @@ Return its output."
+           (accept-process-output process 0.05)))
+       (should (equal (buffer-string) text)))))
+ 
++(ert-deftest test-windows-true-name ()
++  "`file-truename' asks once for the long names of all directories."
++  (skip-unless (eq system-type 'windows-nt))
++  (ert-with-temp-directory directory
++    (let* ((root (file-truename directory))
++           (folder (expand-file-name "One/Two/Three/Four/" root))
++           (file (expand-file-name "File.txt" folder))
++           (calls 0)
++           (count (lambda (&rest _) (setq calls (1+ calls)))))
++      (make-directory folder t)
++      (write-region "" nil file nil 'silent)
++      (advice-add 'w32-long-file-name :before count)
++      (unwind-protect
++          (progn
++            (should (equal (file-truename (downcase file)) file))
++            (should (= calls 1))
++            (should (equal (file-truename (downcase folder)) folder)))
++        (advice-remove 'w32-long-file-name count))
++      ;; A file that does not exist, in a directory that does
++      (should (equal (file-truename
++                      (expand-file-name "new/a.txt" (downcase folder)))
++                     (expand-file-name "new/a.txt" folder))))))
++
++(ert-deftest test-windows-true-name-of-link ()
++  "`file-truename' follows a link, and uses the long names there."
++  (skip-unless (eq system-type 'windows-nt))
++  (ert-with-temp-directory directory
++    (let* ((root (file-truename directory))
++           (folder (expand-file-name "One/Two" root))
++           (file (expand-file-name "File.txt" folder))
++           (link (expand-file-name "Link" root)))
++      (make-directory folder t)
++      (write-region "" nil file nil 'silent)
++      ;; Windows can refuse this to a user.
++      (skip-unless (ignore-errors (make-symbolic-link folder link) t))
++      (should (equal (file-truename (expand-file-name "link/file.TXT" root))
++                     file)))))
++
+ (ert-deftest test-windows-pipe-buffer ()
+   "A program can write 60000 bytes before Emacs reads them."
+   (skip-unless (eq system-type 'windows-nt))
