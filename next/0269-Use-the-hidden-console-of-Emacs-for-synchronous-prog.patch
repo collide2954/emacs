@@ -1,0 +1,343 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Brett Gilio <194427610+collide2954@users.noreply.github.com>
+Date: Fri, 1 Jan 2027 12:37:28 +0000
+Subject: [PATCH] Use the hidden console of Emacs for synchronous programs on
+ MS-Windows
+
+Each program got a new console, and making one takes longer than a small
+program.  On a computer of GitHub, 'call-process' took 28 ms for a
+program that does nothing, and 7 ms if it shared the console.
+
+Share it only if Emacs waits for the program and nothing else uses the
+console.  Then Emacs can send Ctrl+C itself, without the focus, and end
+all programs that the first one started.
+
+* src/w32.h (child_process): New members 'in_our_console' and 'job'.
+* src/w32proc.c (w32_child_is_synchronous): New variable.
+(share_our_console): New function.
+(create_child): Use it.  Put a program that shares the console into a
+job.
+(new_child, delete_child): Close the job.
+(sys_kill): Send Ctrl+C or Ctrl+Break to all programs in the console of
+Emacs, and end all programs of the job.
+(syms_of_ntproc) <w32-start-process-share-console>: Update doc string.
+* src/callproc.c (call_process): Set 'w32_child_is_synchronous'.
+* doc/emacs/msdos.texi (Windows Processes): Describe this.
+* test/misc/test-windows.el (test-windows-running, test-windows-quit)
+(test-windows-write-console, test-windows-share-console)
+(test-windows-quit-program): New functions and tests.
+
+diff --git a/doc/emacs/msdos.texi b/doc/emacs/msdos.texi
+index 6fa48ae..e09830b 100644
+--- a/doc/emacs/msdos.texi
++++ b/doc/emacs/msdos.texi
+@@ -870,6 +870,16 @@ as @command{grep} and @command{find} can write one after each file name.
+ A Lisp program that reads binary data from a program must therefore bind
+ @code{coding-system-for-read} to @code{binary}, as on other systems.
+ 
++@vindex w32-start-process-share-console
++  Each program for a console needs a console, and Windows takes longer to
++make one than to start a small program.  If Emacs has a window, it also
++has a hidden console, and a synchronous subprocess uses that one if
++nothing else does.  Therefore, @w{@kbd{C-g}} during such a program sends
++@kbd{Ctrl+C} to it and to the programs that it started, and a second
++@w{@kbd{C-g}} ends them all.  An asynchronous subprocess gets a console
++of its own, unless @code{w32-start-process-share-console} is
++non-@code{nil}.
++
+ @cindex pseudo console, MS-Windows
+ @cindex ConPTY
+ @vindex w32-start-process-pseudo-console
+diff --git a/src/callproc.c b/src/callproc.c
+index 35f14f0..f25b5bf 100644
+--- a/src/callproc.c
++++ b/src/callproc.c
+@@ -674,9 +674,15 @@ call_process (ptrdiff_t nargs, Lisp_Object *args, int filefd,
+   block_input ();
+   block_child_signal (&oldset);
+ 
++#ifdef WINDOWSNT
++  w32_child_is_synchronous = !FIXNUMP (buffer);
++#endif
+   child_errno
+     = emacs_spawn (&pid, filefd, fd_output, fd_error, new_argv, env,
+                    SSDATA (current_dir), NULL, false, false, &oldset);
++#ifdef WINDOWSNT
++  w32_child_is_synchronous = false;
++#endif
+   eassert ((child_errno == 0) == (0 < pid));
+ 
+   if (pid > 0)
+diff --git a/src/w32.h b/src/w32.h
+index cd30e6c..3d578e9 100644
+--- a/src/w32.h
++++ b/src/w32.h
+@@ -112,6 +112,10 @@ typedef struct _child_process
+   OVERLAPPED          ovl_write;
+   /* The pseudo console of a subprocess, or NULL.  */
+   struct w32_pty      *pty;
++  /* True if a subprocess uses the console of Emacs, alone with it.  */
++  bool                in_our_console;
++  /* The job of such a subprocess and of those that it starts, or NULL.  */
++  HANDLE              job;
+ } child_process;
+ 
+ #define MAXDESC FD_SETSIZE
+@@ -231,6 +235,9 @@ extern void set_process_dir (const char *);
+ extern int sys_spawnve (int, char *, char **, char **);
+ extern void register_child (pid_t, int);
+ 
++/* True while Emacs starts a program and then waits for its end.  */
++extern bool w32_child_is_synchronous;
++
+ /* Support for a terminal of a subprocess.  */
+ extern bool w32_child_in_pseudo_console;
+ extern bool w32_pseudo_console_p (void);
+diff --git a/src/w32proc.c b/src/w32proc.c
+index 8d65b81..5f70a4e 100644
+--- a/src/w32proc.c
++++ b/src/w32proc.c
+@@ -1876,6 +1876,8 @@ new_child (void)
+     CloseHandle (cp->procinfo.hProcess);
+   if (cp->procinfo.hThread)
+     CloseHandle (cp->procinfo.hThread);
++  if (cp->job)
++    CloseHandle (cp->job);
+   memset (cp, 0, sizeof (*cp));
+   cp->fd = -1;
+   cp->pid = -1;
+@@ -1970,6 +1972,12 @@ delete_child (child_process *cp)
+       release_pty (cp->pty);
+       cp->pty = NULL;
+     }
++  if (cp->job)
++    {
++      /* This does not end the programs in the job.  */
++      CloseHandle (cp->job);
++      cp->job = NULL;
++    }
+ 
+   /* update child_proc_count (highest numbered slot in use plus one) */
+   if (cp == child_procs + child_proc_count - 1)
+@@ -2326,6 +2334,46 @@ w32_set_pty_size (int fd, int height, int width)
+   return result;
+ }
+ 
++/* True while Emacs starts a program and then waits for its end.  */
++bool w32_child_is_synchronous;
++
++/* Return true if the next subprocess can use the console of Emacs.
++
++   A new console costs more time than the start of a small program.  Emacs
++   with a window has a hidden one that it does not use.  But share it only
++   with a program for which Emacs waits, and only if Emacs is alone in it.
++   Then Ctrl+C reaches that program, those that it starts, and no other.
++   Emacs itself ignores it, see ctrl_c_handler.  */
++static bool
++share_our_console (void)
++{
++  static bool initialized;
++  static UINT input_codepage, output_codepage;
++  DWORD process;
++
++  if (!w32_child_is_synchronous || w32_child_in_pseudo_console
++      || noninteractive || inhibit_window_system
++      || !NILP (Vw32_start_process_show_window)
++      || !NILP (Vw32_start_process_share_console)
++      || GetConsoleProcessList (&process, 1) != 1)
++    return false;
++
++  if (!initialized)
++    {
++      input_codepage = GetConsoleCP ();
++      output_codepage = GetConsoleOutputCP ();
++      initialized = true;
++    }
++  /* The program before may have changed them.  */
++  if (GetConsoleCP () != input_codepage)
++    SetConsoleCP (input_codepage);
++  if (GetConsoleOutputCP () != output_codepage)
++    SetConsoleOutputCP (output_codepage);
++  /* A program ignores Ctrl+C if Emacs does when it starts the program.  */
++  SetConsoleCtrlHandler (NULL, FALSE);
++  return true;
++}
++
+ static BOOL
+ create_child (char *exe, char *cmdline, char *env, int is_gui_app,
+ 	      pid_t * pPid, child_process *cp)
+@@ -2392,7 +2440,10 @@ create_child (char *exe, char *cmdline, char *env, int is_gui_app,
+        || xstrcasecmp (ext, ".cmd") == 0))
+       exe = NULL;
+ 
++  cp->in_our_console = share_our_console ();
+   flags = (w32_child_in_pseudo_console ? 0
++	   : cp->in_our_console
++	   ? CREATE_SUSPENDED
+ 	   : !NILP (Vw32_start_process_share_console)
+ 	   ? CREATE_NEW_PROCESS_GROUP
+ 	   : CREATE_NEW_CONSOLE);
+@@ -2404,6 +2455,20 @@ create_child (char *exe, char *cmdline, char *env, int is_gui_app,
+ 			  flags, env, dir, &start, &cp->procinfo)))
+     goto EH_Fail;
+ 
++  if (cp->in_our_console)
++    {
++      /* Before the program can start another one, put it into a job, so
++	 that sys_kill can end them all.  */
++      cp->job = CreateJobObject (NULL, NULL);
++      if (cp->job && !AssignProcessToJobObject (cp->job,
++						cp->procinfo.hProcess))
++	{
++	  CloseHandle (cp->job);
++	  cp->job = NULL;
++	}
++      ResumeThread (cp->procinfo.hThread);
++    }
++
+   cp->pid = (int) cp->procinfo.dwProcessId;
+ 
+   /* Hack for Windows 95, which assigns large (ie negative) pids */
+@@ -3957,8 +4022,12 @@ sys_kill (pid_t pid, int sig)
+                                    child_thread, FALSE);
+             }
+         }
+-      /* Ctrl-Break is NT equivalent of SIGINT.  */
+-      else if (!GenerateConsoleCtrlEvent (CTRL_BREAK_EVENT, pid))
++      /* Ctrl-Break is NT equivalent of SIGINT.  It can go to one group of
++	 processes, but Ctrl-C always goes to all of a console.  */
++      else if (!(cp && cp->in_our_console
++		 ? GenerateConsoleCtrlEvent (sig == SIGINT ? CTRL_C_EVENT
++					     : CTRL_BREAK_EVENT, 0)
++		 : GenerateConsoleCtrlEvent (CTRL_BREAK_EVENT, pid)))
+         {
+ 	  DebPrint (("sys_kill.GenerateConsoleCtrlEvent return %d "
+ 		     "for pid %lu\n", GetLastError (), pid));
+@@ -4049,6 +4118,8 @@ sys_kill (pid_t pid, int sig)
+ #endif
+ 	    PostMessage (cp->hwnd, WM_CLOSE, 0, 0);
+ 	}
++      else if (cp && cp->job && TerminateJobObject (cp->job, 0xff))
++	;
+       /* Kill the process.  On W32 this doesn't kill child processes
+ 	 so it doesn't work very well for shells which is why it's not
+ 	 used in every case.  */
+@@ -5064,6 +5135,9 @@ This variable doesn't affect GUI applications, which will never be hidden.  */);
+   DEFVAR_LISP ("w32-start-process-share-console",
+ 	       Vw32_start_process_share_console,
+ 	       doc: /* When nil, new child processes are given a new console.
++The exception is a program for which Emacs waits, as with `call-process'.
++It uses the console of Emacs if that one is hidden and nothing else uses
++it, because this takes less time.
+ When non-nil, they share the Emacs console; this has the limitation of
+ allowing only one DOS subprocess to run at a time (whether started directly
+ or indirectly by Emacs), and preventing Emacs from cleanly terminating the
+diff --git a/test/misc/test-windows.el b/test/misc/test-windows.el
+index 0568be6..af14194 100644
+--- a/test/misc/test-windows.el
++++ b/test/misc/test-windows.el
+@@ -1012,6 +1012,104 @@ menu bar the user has then opened.  Then kill Emacs."
+     (should (= new 0))
+     (should (> opened 0))))
+ 
++;; A program for which Emacs waits uses the hidden console of Emacs.
++
++(defun test-windows-running (program)
++  "Return the process IDs of all processes of PROGRAM."
++  (seq-filter (lambda (pid)
++                (let ((name (alist-get 'comm (process-attributes pid))))
++                  (and name (string-equal-ignore-case name program))))
++              (list-system-processes)))
++
++(defun test-windows-quit (presses program &rest args)
++  "Call PROGRAM with ARGS, and press C-g PRESSES times while it runs.
++Return whether that quit, how many seconds it took, and how many new
++processes of ping.exe were left."
++  (let ((before (test-windows-running "ping.exe"))
++        (keys (start-process
++               "keys" nil "powershell" "-NoProfile" "-Command"
++               (format "$shell = New-Object -ComObject WScript.Shell
++Start-Sleep 5
++for ($i = 0; $i -lt %d; $i++) {
++  [void]$shell.AppActivate(%d)
++  $shell.SendKeys('^g')
++  Start-Sleep 2
++}" presses (emacs-pid))))
++        (start (float-time))
++        quit)
++    (condition-case nil
++        (apply #'call-process program nil nil nil args)
++      (quit (setq quit t)))
++    (let ((time (- (float-time) start)))
++      (while (process-live-p keys)
++        (accept-process-output keys 1))
++      (setq quit-flag nil)
++      (list quit time
++            (length (seq-difference (test-windows-running "ping.exe")
++                                    before))))))
++
++(defun test-windows-write-console (output keys)
++  "Write facts about the console of programs to OUTPUT, and kill Emacs.
++If KEYS, also press C-g while programs run."
++  (run-at-time 100 nil #'kill-emacs)
++  (let* ((codepage (lambda ()
++                     (with-temp-buffer
++                       (call-process "cmd" nil t nil "/c" "chcp")
++                       (buffer-string))))
++         (change (lambda ()
++                   (call-process "cmd" nil nil nil "/c" "chcp 850")
++                   (w32-get-console-codepage)))
++         (w32-start-process-show-window t)
++         (new (funcall codepage))
++         (ours (w32-get-console-codepage))
++         (other (funcall change))
++         (w32-start-process-show-window nil)
++         (facts (list :new new :ours ours :other other
++                      :shared (funcall change)
++                      :next (funcall codepage)
++                      :after (w32-get-console-codepage)
++                      :status (call-process "cmd" nil nil nil "/c" "exit 3"))))
++    (when keys
++      (let ((emacs (expand-file-name invocation-name invocation-directory)))
++        (setq facts
++              (append
++               facts
++               (list :quit (test-windows-quit
++                            1 "cmd" "/c" "ping -n 30 127.0.0.1")
++                     ;; Emacs ignores Ctrl+C.
++                     :quit-again (test-windows-quit
++                                  2 emacs "-Q" "--iconic" "--eval"
++                                  (prin1-to-string
++                                   '(call-process "ping" nil nil nil
++                                                  "-n" "30" "127.0.0.1"))))))))
++    (write-region (prin1-to-string facts) nil output))
++  (kill-emacs))
++
++(ert-deftest test-windows-share-console ()
++  "A program for which Emacs waits uses the console of Emacs."
++  (skip-unless (eq system-type 'windows-nt))
++  (let* ((facts (test-windows-call-in-window 'test-windows-write-console nil))
++         (ours (plist-get facts :ours)))
++    (should (equal (plist-get facts :status) 3))
++    ;; With its own console, a program cannot change that of Emacs.
++    (should (equal (plist-get facts :other) ours))
++    ;; Each program starts with the same code page.
++    (should (equal (plist-get facts :next) (plist-get facts :new)))
++    (should (equal (plist-get facts :after) ours))
++    (should (equal (plist-get facts :shared) 850))))
++
++(ert-deftest test-windows-quit-program ()
++  "C-g ends a program, and a second one also those that it started."
++  :tags '(:expensive-test)
++  (skip-unless (and (eq system-type 'windows-nt)
++                    (executable-find "powershell")))
++  (let ((facts (test-windows-call-in-window 'test-windows-write-console t)))
++    (dolist (fact '(:quit :quit-again))
++      (pcase-let ((`(,quit ,time ,left) (plist-get facts fact)))
++        (should quit)
++        (should (< time 20))
++        (should (= left 0))))))
++
+ ;; Windows draws the scroll bar only if its handle moves.
+ 
+ (defun test-windows-scroll-bar-pixels (file)
