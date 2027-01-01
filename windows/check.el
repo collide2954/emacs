@@ -21,7 +21,7 @@
          (condition-case failure
              (= (funcall (native-compile '(lambda (x) (+ x 41))) 1) 42)
            (error (princ (format "%S\n" failure)) nil))))
-(dolist (type '(png jpeg gif tiff svg webp))
+(dolist (type '(xpm png jpeg gif tiff svg webp))
   (check (format "images: %s" type) (init-image-library type)))
 (check "GnuTLS" (gnutls-available-p))
 (check "SQLite" (sqlite-available-p))
