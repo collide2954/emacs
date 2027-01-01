@@ -55,10 +55,10 @@ index 6fa7401..8d65b81 100644
    DEFVAR_LISP ("w32-downcase-file-names", Vw32_downcase_file_names,
  	       doc: /* Non-nil means convert all-upper case file names to lower case.
 diff --git a/test/misc/test-windows.el b/test/misc/test-windows.el
-index 2516e64..d28fde8 100644
+index 40190ec..216dc58 100644
 --- a/test/misc/test-windows.el
 +++ b/test/misc/test-windows.el
-@@ -585,6 +585,25 @@ Return its output."
+@@ -588,6 +588,25 @@ Return its output."
              (should-not (string-search "\e" (buffer-string)))))
        (kill-buffer buffer))))
  

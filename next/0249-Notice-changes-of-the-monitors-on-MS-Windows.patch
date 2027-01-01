@@ -60,12 +60,12 @@ index 0000000..623710b
 +# 32 bits for each pixel, and 1920 by 1080 pixels
 +[Test.User]::SendMessage([IntPtr]$Window, 0x7E, [IntPtr]32, [IntPtr](1080 * 65536 + 1920)) | Out-Null
 diff --git a/test/misc/test-windows.el b/test/misc/test-windows.el
-index 520f14c..e6a355c 100644
+index 4150a33..f08dc30 100644
 --- a/test/misc/test-windows.el
 +++ b/test/misc/test-windows.el
-@@ -383,6 +383,56 @@ SCRIPT has the value of `test-windows-scale-script'."
-         (should (< 1.35 (nth 4 ratios) 1.65))
-         (should (equal (take 3 first) (take 3 last)))))))
+@@ -386,6 +386,56 @@ SCRIPT has the value of `test-windows-scale-script'."
+         (should (<= (abs (- (nth 1 first) (nth 1 last))) 1))
+         (should (= (nth 2 first) (nth 2 last)))))))
  
 +;; Programs can react to a monitor that the user plugs in.
 +(defconst test-windows-monitors-script

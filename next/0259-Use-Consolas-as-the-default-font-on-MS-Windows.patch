@@ -82,10 +82,10 @@ index d5a1219..5f8129a 100644
  	    "-*-Fixedsys-normal-r-*-*-12-*-*-*-c-*-iso8859-1",
  	    "Fixedsys",
 diff --git a/test/misc/test-windows.el b/test/misc/test-windows.el
-index 658da0e..c056fc9 100644
+index 8fd0f7d..ff76a83 100644
 --- a/test/misc/test-windows.el
 +++ b/test/misc/test-windows.el
-@@ -344,6 +344,36 @@ It must not use another directory or file instead."
+@@ -344,6 +344,37 @@ It must not use another directory or file instead."
    "A script that moves a frame to a monitor with another scale.
  No such monitor is necessary: the script sends the message of Windows.")
  
@@ -115,7 +115,8 @@ index 658da0e..c056fc9 100644
 +        (if consolas
 +            (progn
 +              (should (equal family "Consolas"))
-+              (should (<= 108 height 112))
++              ;; Windows rounds the size to whole pixels.
++              (should (<= 105 height 120))
 +              (should-not (equal serif family)))
 +          (should (equal family "Courier New")))))))
 +

@@ -52,10 +52,10 @@ index 2f05cab..37693b7 100644
      ;; If this file directly leads to a link, process that iteratively
      ;; so that we don't use lots of stack.
 diff --git a/test/misc/test-windows.el b/test/misc/test-windows.el
-index bba0e4d..658da0e 100644
+index aa12e3f..8fd0f7d 100644
 --- a/test/misc/test-windows.el
 +++ b/test/misc/test-windows.el
-@@ -625,6 +625,44 @@ Return its output."
+@@ -628,6 +628,44 @@ Return its output."
            (accept-process-output process 0.05)))
        (should (equal (buffer-string) text)))))
  

@@ -101,10 +101,10 @@ index 0ac980e..e1b0e0a 100644
    const char *err =  gcc_jit_context_get_first_error (comp.ctxt);
    if (err)
 diff --git a/test/misc/test-windows.el b/test/misc/test-windows.el
-index 7518f5e..2516e64 100644
+index 9f2f77e..40190ec 100644
 --- a/test/misc/test-windows.el
 +++ b/test/misc/test-windows.el
-@@ -434,6 +434,35 @@ SCRIPT has the value of `test-windows-monitors-script'."
+@@ -437,6 +437,35 @@ SCRIPT has the value of `test-windows-monitors-script'."
        (should (< normal fullscreen))
        (should (= fullscreen after)))))
  

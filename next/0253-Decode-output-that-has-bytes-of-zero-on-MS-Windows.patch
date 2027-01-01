@@ -71,7 +71,7 @@ index a39e451..b69ab5f 100644
    (add-to-list 'process-coding-system-alist
  	       '("[pP][lL][iI][nN][kK]"
 diff --git a/test/misc/test-windows.el b/test/misc/test-windows.el
-index d28fde8..a32b316 100644
+index 216dc58..780b3b3 100644
 --- a/test/misc/test-windows.el
 +++ b/test/misc/test-windows.el
 @@ -50,6 +50,13 @@
@@ -88,7 +88,7 @@ index d28fde8..a32b316 100644
  (ert-deftest test-windows-code-page ()
    "Emacs uses UTF-8 as its code page.
  This needs Windows 10 1903 and the UCRT library, as in our build."
-@@ -585,6 +592,29 @@ Return its output."
+@@ -588,6 +595,29 @@ Return its output."
              (should-not (string-search "\e" (buffer-string)))))
        (kill-buffer buffer))))
  

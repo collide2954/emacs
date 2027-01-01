@@ -795,7 +795,7 @@ index 0000000..918f104
 +'@
 +[Scale]::Change($Window, $From, $To)
 diff --git a/test/misc/test-windows.el b/test/misc/test-windows.el
-index 0426cc2..520f14c 100644
+index 0426cc2..4150a33 100644
 --- a/test/misc/test-windows.el
 +++ b/test/misc/test-windows.el
 @@ -17,6 +17,7 @@
@@ -806,7 +806,7 @@ index 0426cc2..520f14c 100644
  (require 'ert)
  (require 'ert-x)
  (require 'grep)
-@@ -326,6 +327,62 @@ It must not use another directory or file instead."
+@@ -326,6 +327,65 @@ It must not use another directory or file instead."
                       (file-name-as-directory
                        (expand-file-name "data" root)))))))
  
@@ -864,7 +864,10 @@ index 0426cc2..520f14c 100644
 +        (should (< 1.35 (nth 2 ratios) 1.65))
 +        (should (< 1.45 (nth 3 ratios) 1.55))
 +        (should (< 1.35 (nth 4 ratios) 1.65))
-+        (should (equal (take 3 first) (take 3 last)))))))
++        ;; The size in pixels is rounded twice.
++        (should (<= (abs (- (nth 0 first) (nth 0 last))) 1))
++        (should (<= (abs (- (nth 1 first) (nth 1 last))) 1))
++        (should (= (nth 2 first) (nth 2 last)))))))
 +
  (provide 'test-windows)
  

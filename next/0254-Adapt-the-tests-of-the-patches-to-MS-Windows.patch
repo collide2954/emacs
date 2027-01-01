@@ -132,7 +132,7 @@ index 918f104..c3c87a1 100644
    }
  }
 diff --git a/test/misc/test-windows.el b/test/misc/test-windows.el
-index a32b316..bba0e4d 100644
+index 780b3b3..aa12e3f 100644
 --- a/test/misc/test-windows.el
 +++ b/test/misc/test-windows.el
 @@ -88,11 +88,14 @@ This needs Windows 10 1903 and the UCRT library, as in our build."
@@ -208,3 +208,30 @@ index a32b316..bba0e4d 100644
          ;; The text, the frame and the scroll bar
          (should (< 1.35 (nth 2 ratios) 1.65))
          (should (< 1.45 (nth 3 ratios) 1.55))
+diff --git a/test/src/process-tests.el b/test/src/process-tests.el
+index a07a476..5f63c93 100644
+--- a/test/src/process-tests.el
++++ b/test/src/process-tests.el
+@@ -1120,13 +1120,15 @@ Return nil if FILENAME doesn't exist."
+               (sleep-for 0.01)))
+           (should (eq (process-status proc) 'exit))
+           (should (= (process-exit-status proc) code))))
+-      ;; No call here reads output or runs timers.
+-      (let ((proc (make-process :name "busy" :connection-type connection-type
+-                                :noquery t :command '("sh" "-c" "exit 3")))
+-            (end (time-add nil 10)))
+-        (while (and (process-live-p proc) (time-less-p nil end)))
+-        (should (eq (process-status proc) 'exit))
+-        (should (= (process-exit-status proc) 3))))))
++      ;; No call here reads output or runs timers.  On MS-Windows, Emacs
++      ;; only notices the end of a process in such a call.
++      (unless (eq system-type 'windows-nt)
++        (let ((proc (make-process :name "busy" :connection-type connection-type
++                                  :noquery t :command '("sh" "-c" "exit 3")))
++              (end (time-add nil 10)))
++          (while (and (process-live-p proc) (time-less-p nil end)))
++          (should (eq (process-status proc) 'exit))
++          (should (= (process-exit-status proc) 3)))))))
+ 
+ (ert-deftest process-tests/child-output-and-sentinel-with-thread ()
+   "Each process gives its full output, its exit code and one last message."

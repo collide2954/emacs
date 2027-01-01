@@ -646,7 +646,7 @@ index 6a22997..6fa7401 100644
  	       Vw32_start_process_inherit_error_mode,
  	       doc: /* When nil, new child processes revert to the default error mode.
 diff --git a/test/misc/test-windows.el b/test/misc/test-windows.el
-index e6a355c..7518f5e 100644
+index f08dc30..9f2f77e 100644
 --- a/test/misc/test-windows.el
 +++ b/test/misc/test-windows.el
 @@ -21,6 +21,7 @@
@@ -657,7 +657,7 @@ index e6a355c..7518f5e 100644
  
  (ert-deftest test-windows-image-libraries ()
    "Emacs finds the library for each type of image that it was built for."
-@@ -433,6 +434,128 @@ SCRIPT has the value of `test-windows-monitors-script'."
+@@ -436,6 +437,128 @@ SCRIPT has the value of `test-windows-monitors-script'."
        (should (< normal fullscreen))
        (should (= fullscreen after)))))
  

@@ -1,0 +1,103 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Brett Gilio <194427610+collide2954@users.noreply.github.com>
+Date: Fri, 1 Jan 2027 06:13:55 +0000
+Subject: [PATCH] Do not decode text with a charset that lacks one of its bytes
+
+A byte can be in the range of a charset but not in its map, such as 0x81
+for windows-1252.  Emacs took a file with such a byte for text in that
+charset, and could then not save it without a question about the coding
+system.  On MS-Windows with UTF-8 as the code page, windows-1252 comes
+second, so this happened to binary files without a byte of zero.
+
+* src/coding.c (detect_coding_charset): Reject text with a byte that the
+map of the charset lacks.
+(detect_coding_system): Initialize 'src_object', which
+'CODING_DECODE_CHAR' uses.
+* test/src/coding-tests.el (coding-tests-charset-without-a-byte): New
+test.
+
+diff --git a/src/coding.c b/src/coding.c
+index 3230834..b092c22 100644
+--- a/src/coding.c
++++ b/src/coding.c
+@@ -5374,6 +5374,7 @@ detect_coding_charset (struct coding_system *coding,
+   int found = 0;
+   ptrdiff_t head_ascii = coding->head_ascii;
+   bool check_latin_extra = 0;
++  struct coding_system *source_coding = coding;
+ 
+   detect_info->checked |= CATEGORY_MASK_CHARSET;
+ 
+@@ -5428,6 +5429,18 @@ detect_coding_charset (struct coding_system *coding,
+ 	    }
+ 	  if (idx < dim)
+ 	    break;
++	  /* A byte can be in the range of the charset but not in its map,
++	     such as 0x81 for windows-1252.  Emacs could not encode the
++	     text again, so it must be something else.  */
++	  if (dim == 1 && c >= 0x80
++	      && CHARSET_METHOD (charset) == CHARSET_METHOD_MAP)
++	    {
++	      int decoded;
++	      CODING_DECODE_CHAR (source_coding, src, src_base, src_end,
++				  charset, c, decoded);
++	      if (decoded < 0)
++		break;
++	    }
+ 	}
+       else
+ 	{
+@@ -8749,6 +8762,7 @@ detect_coding_system (const unsigned char *src,
+   coding_system = CODING_ATTR_BASE_NAME (attrs);
+ 
+   coding.source = src;
++  coding.src_object = Qnil;
+   coding.src_chars = src_chars;
+   coding.src_bytes = src_bytes;
+   coding.src_multibyte = multibytep;
+diff --git a/test/src/coding-tests.el b/test/src/coding-tests.el
+index dc1abec..ce47a58 100644
+--- a/test/src/coding-tests.el
++++ b/test/src/coding-tests.el
+@@ -23,6 +23,7 @@
+ ;;; Code:
+ 
+ (require 'ert)
++(require 'ert-x)
+ 
+ ;; Directory to hold test data files.
+ (defvar coding-tests-workdir
+@@ -235,6 +236,33 @@
+     (coding-tests-remove-files)))
+ 
+ 
++;; A byte that the charset does not define could not be saved again.
++(ert-deftest coding-tests-charset-without-a-byte ()
++  "Text is not in a charset that lacks one of its bytes."
++  (with-coding-priority '(utf-8 windows-1252)
++    (dolist (case '(("\223caf\351\224\n" . windows-1252)
++                    ("caf\303\251\n" . utf-8)
++                    ("\201\n" . raw-text)
++                    ("\223caf\351\224\201\n" . raw-text)
++                    ("\223caf\351\224\235\n" . raw-text)))
++      (ert-info ((format "%S" case))
++        (should (eq (coding-system-base (detect-coding-string (car case) t))
++                    (cdr case)))
++        (ert-with-temp-file file
++          (let ((coding-system-for-write 'no-conversion))
++            (write-region (car case) nil file nil 'silent))
++          (with-temp-buffer
++            (insert-file-contents file)
++            (should (eq (coding-system-base buffer-file-coding-system)
++                        (cdr case)))
++            ;; Saving it does not change the file.
++            (let ((coding-system-for-write buffer-file-coding-system))
++              (write-region nil nil file nil 'silent)))
++          (with-temp-buffer
++            (set-buffer-multibyte nil)
++            (insert-file-contents-literally file)
++            (should (equal (buffer-string) (car case)))))))))
++
+ ;;; Check the coding system `prefer-utf-8'.
+ 
+ ;; Read FILE.  Check if the encoding was detected as DETECT.  If
